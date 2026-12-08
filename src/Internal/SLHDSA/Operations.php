@@ -2,6 +2,7 @@
 declare(strict_types=1);
 namespace ParagonIE\PQCrypto\Internal\SLHDSA;
 
+use HashContext;
 use ParagonIE\PQCrypto\Exception\SLHDSAInternalException;
 use ParagonIE\PQCrypto\Util;
 use ParagonIE\PQCrypto\Internal\Keccak;
@@ -20,12 +21,26 @@ final class Operations
 {
     use SensitiveDebugInfoTrait;
 
+    private bool $isShake;
+    private HashContext $sha256Context;
+    private HashContext $sha512Context;
+
     public function __construct(
         private Params $params,
         private string $pkSeed,
         #[SensitiveParameter]
         private string $skSeed = ''
-    ) {}
+    ) {
+        $this->isShake = str_starts_with($params->hash, 'shake');
+        if (!$this->isShake) {
+            $this->sha256Context = hash_init('sha256');
+            hash_update($this->sha256Context, $pkSeed . str_repeat("\x00", 64 - $params->n));
+            if ($params->n > 16) {
+                $this->sha512Context = hash_init('sha512');
+                hash_update($this->sha512Context, $pkSeed . str_repeat("\x00", 128 - $params->n));
+            }
+        }
+    }
 
     /**
      * @throws SLHDSAInternalException
@@ -97,21 +112,21 @@ final class Operations
         bool $sha256 = false
     ): string
     {
-        if (str_starts_with($this->params->hash, 'shake')) {
+        if ($this->isShake) {
             return self::shake($this->pkSeed . $address . $input, $this->params->n);
         }
         $compressed = $address[3] .
             substr($address, 8, 8) .
             $address[19] .
             substr($address, 20, 12);
-        $algorithm = ($sha256 || $this->params->n === 16) ? 'sha256' : 'sha512';
-        $blockSize = $algorithm === 'sha256' ? 64 : 128;
-        $input = $this->pkSeed
-            . str_repeat("\x00", $blockSize - $this->params->n)
-            . $compressed
-            . $input;
+        $context = hash_copy(
+            ($sha256 || $this->params->n === 16)
+                ? $this->sha256Context
+                : $this->sha512Context
+        );
+        hash_update($context, $compressed . $input);
         return substr(
-            hash($algorithm, $input, true),
+            hash_final($context, true),
             0,
             $this->params->n
         );
@@ -176,12 +191,11 @@ final class Operations
         int $leaf,
         int $chain
     ): string {
+        $address = $this->address($layer, $tree, 0, $leaf, $chain);
         for ($j = $start; $j < $start + $steps; ++$j) {
-            $node = $this->hash(
-                $this->address($layer, $tree, 0, $leaf, $chain, $j),
-                $node,
-                true
-            );
+            // WOTS hash indices are 0..14, so only the last address byte changes.
+            $address[31] = Util::chr($j);
+            $node = $this->hash($address, $node, true);
         }
         return $node;
     }
