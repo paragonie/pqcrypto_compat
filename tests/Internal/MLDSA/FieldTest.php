@@ -2,10 +2,13 @@
 declare(strict_types=1);
 namespace ParagonIE\PQCrypto\Tests\Internal\MLDSA;
 
-use ParagonIE\PQCrypto\Internal\MLDSA\Field;
-use ParagonIE\PQCrypto\Internal\MLDSA\Ntt;
-use ParagonIE\PQCrypto\Internal\MLDSA\Operations;
-use ParagonIE\PQCrypto\Internal\MLDSA\Ring;
+use ParagonIE\PQCrypto\Exception\MLDSAInternalException;
+use ParagonIE\PQCrypto\Internal\MLDSA\{
+    Field,
+    Ntt,
+    Operations,
+    Ring
+};
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
 
@@ -213,6 +216,61 @@ class FieldTest extends TestCase
                     $reconstructed += Field::Q;
                 }
                 $this->assertSame($a, $reconstructed, "Decompose reconstruction failed for a=$a, gamma2=$gamma2");
+            }
+        }
+    }
+
+    /**
+     * @throws MLDSAInternalException
+     */
+    public function testDecomposeAtEveryRoundingBoundary(): void
+    {
+        foreach ([47616, 130944, 95232, 261888] as $gamma2) {
+            $step = 2 * $gamma2;
+            $inputs = [0, 1, Field::Q - 2, Field::Q - 1];
+            for ($boundary = $gamma2; $boundary < Field::Q; $boundary += $step) {
+                foreach ([-1, 0, 1] as $delta) {
+                    $inputs[] = $boundary + $delta;
+                }
+            }
+            foreach ($inputs as $a) {
+                $low = $a % $step;
+                if ($low > $gamma2) {
+                    $low -= $step;
+                }
+                $expected = $a - $low === Field::Q - 1
+                    ? [0, $low - 1]
+                    : [intdiv($a - $low, $step), $low];
+                $this->assertSame($expected, Field::decompose($a, $gamma2));
+            }
+        }
+    }
+
+    public function testPackingAgainstIndependentBitEncoding(): void
+    {
+        foreach ([3, 4, 6, 10, 13, 18, 20] as $width) {
+            $mask = (1 << $width) - 1;
+            $values = [];
+            $expected = array_fill(0, 32 * $width, 0);
+            foreach (range(0, 255) as $i) {
+                $value = [0, $mask, 1, $mask - 1][$i % 4];
+                $values[] = $value;
+                for ($bit = 0; $bit < $width; ++$bit) {
+                    $position = $i * $width + $bit;
+                    $expected[$position >> 3] |= (($value >> $bit) & 1) << ($position & 7);
+                }
+            }
+            $packed = Operations::simpleBitPack(new Ring(...$values), $width);
+            $this->assertSame($expected, $packed);
+            $this->assertSame($values, Operations::simpleBitUnpack($expected, $width)->toArray());
+            foreach ([12, 17, 19] as $signedWidth) {
+                if ($width !== $signedWidth + 1) {
+                    continue;
+                }
+                $base = 1 << $signedWidth;
+                $signed = array_map(static fn (int $v): int => $base - $v, $values);
+                $this->assertSame($expected, Operations::bitPack(new Ring(...$signed), $signedWidth));
+                $this->assertSame($signed, Operations::bitUnpack($expected, $signedWidth)->toArray());
             }
         }
     }

@@ -158,20 +158,7 @@ final class Operations
      */
     public static function simpleBitPack(Ring $w, int $k): array
     {
-        $coeffs = $w->toArray();
-        $n = 256;
-        $numBytes = ($n * $k + 7) >> 3;
-        $z = array_fill(0, $numBytes, 0);
-        $bitPos = 0;
-        for ($i = 0; $i < $n; ++$i) {
-            $v = $coeffs[$i];
-            for ($j = 0; $j < $k; ++$j) {
-                $z[$bitPos >> 3] |= ($v & 1) << ($bitPos & 7);
-                $v >>= 1;
-                $bitPos++;
-            }
-        }
-        return $z;
+        return self::packCoefficients($w, $k, 0, 1);
     }
 
     /**
@@ -179,35 +166,57 @@ final class Operations
      */
     public static function bitPack(Ring $w, int $k): array
     {
-        $coeffs = $w->toArray();
-        $n = 256;
-        $bitsPerCoeff = $k + 1;
-        $numBytes = ($n * $bitsPerCoeff + 7) >> 3;
-        $z = array_fill(0, $numBytes, 0);
-        $base = 1 << $k;
-        $bitPos = 0;
-        for ($i = 0; $i < $n; ++$i) {
-            $v = $base - $coeffs[$i];
-            for ($j = 0; $j < $bitsPerCoeff; ++$j) {
-                $z[$bitPos >> 3] |= ($v & 1) << ($bitPos & 7);
-                $v >>= 1;
-                $bitPos++;
-            }
-        }
-        return $z;
+        return self::packCoefficients($w, $k + 1, 1 << $k, -1);
     }
 
-    protected static function bitUnpackInternal(array $z, int $k): Ring
+    /**
+     * Byte-oriented FIPS 204 Algorithms 16-19; at most 27 buffered bits
+     * @return list<int>
+     */
+    private static function packCoefficients(Ring $w, int $width, int $base, int $sign): array
+    {
+        $coeffs = $w->toArray();
+        $bytes = [];
+        $mask = (1 << $width) - 1;
+        $buffer = 0;
+        $bits = 0;
+        for ($i = 0; $i < 256; ++$i) {
+            // This branches, but $sign is a public input:
+            $value = ($sign === 1
+                    ? $base + $coeffs[$i]
+                    : $base - $coeffs[$i]
+                ) & $mask;
+            $buffer |= $value << $bits;
+            $bits += $width;
+            while ($bits >= 8) {
+                $bytes[] = $buffer & 0xff;
+                $buffer >>= 8;
+                $bits -= 8;
+            }
+        }
+        return $bytes;
+    }
+
+    /**
+     * Byte-oriented FIPS 204 Algorithms 16-19; at most 27 buffered bits
+     */
+    private static function unpackCoefficients(array $bytes, int $width, int $base, int $sign): Ring
     {
         $coeffs = [];
-        $bitPos = 0;
+        $mask = (1 << $width) - 1;
+        $buffer = 0;
+        $bits = 0;
+        $offset = 0;
         for ($i = 0; $i < 256; ++$i) {
-            $v = 0;
-            for ($j = 0; $j < $k; ++$j) {
-                $v |= (($z[$bitPos >> 3] >> ($bitPos & 7)) & 1) << $j;
-                $bitPos++;
+            while ($bits < $width) {
+                $buffer |= ($bytes[$offset++] & 0xff) << $bits;
+                $bits += 8;
             }
-            $coeffs[$i] = $v;
+            // The branch selects a public encoding format; it does not inspect a coefficient.
+            $value = $buffer & $mask;
+            $coeffs[$i] = $sign === 1 ? $base + $value : $base - $value;
+            $buffer >>= $width;
+            $bits -= $width;
         }
         return new Ring(...$coeffs);
     }
@@ -217,7 +226,7 @@ final class Operations
      */
     public static function simpleBitUnpack(array $b, int $k): Ring
     {
-        return self::bitUnpackInternal($b, $k);
+        return self::unpackCoefficients($b, $k, 0, 1);
     }
 
     /**
@@ -225,13 +234,7 @@ final class Operations
      */
     public static function bitUnpack(array $v, int $k): Ring
     {
-        $wa = self::bitUnpackInternal($v, $k + 1)->toArray();
-        $za = [];
-        $base = 1 << $k;
-        for ($i = 0; $i < 256; ++$i) {
-            $za[$i] = $base - $wa[$i];
-        }
-        return new Ring(...$za);
+        return self::unpackCoefficients($v, $k + 1, 1 << $k, -1);
     }
 
     /**
@@ -453,6 +456,8 @@ final class Operations
 
     /**
      * FIPS 204, Algorithm 30
+     *
+     * Algorithm 14 decoding is inlined; Util::ord() remains the unpack-based byte helper
      */
     public static function rejNttPoly(string $seed): Ntt
     {
@@ -468,13 +473,11 @@ final class Operations
                     $buf .= $ctx->squeeze(168);
                     $bufLen += 168;
                 }
-                $tmp = self::fromThreeBytes(
-                    Util::ord($buf[$bufIdx]),
-                    Util::ord($buf[$bufIdx + 1]),
-                    Util::ord($buf[$bufIdx + 2])
-                );
+                $tmp = Util::ord($buf[$bufIdx])
+                    | (Util::ord($buf[$bufIdx + 1]) << 8)
+                    | ((Util::ord($buf[$bufIdx + 2]) & 0x7f) << 16);
                 $bufIdx += 3;
-            } while (is_null($tmp));
+            } while ($tmp >= Field::Q);
             $a_hat[$j] = $tmp;
         }
         return $a_hat;
@@ -627,16 +630,21 @@ final class Operations
     public static function ntt(Ring $w): Ntt
     {
         $c = $w->toArray();
+        $q = Field::Q;
         $m = 0;
         for ($len = 128; $len >= 1; $len >>= 1) {
             for ($start = 0; $start < 256; $start += $len << 1) {
-                ++$m;
-                $z = self::ZETAS[$m];
-                for ($j = $start; $j < $start + $len; $j++) {
+                $z = self::ZETAS[++$m];
+                $end = $start + $len;
+                for ($j = $start; $j < $end; ++$j) {
                     $jl = $j + $len;
                     $t = Field::mul($c[$jl], $z);
-                    $c[$jl] = Field::sub($c[$j], $t);
-                    $c[$j] = Field::add($c[$j], $t);
+                    $u = $c[$j];
+                    // Restore the canonical representative:
+                    $diff = $u - $t;
+                    $sum = $u + $t - $q;
+                    $c[$jl] = $diff + (($diff >> 63) & $q);
+                    $c[$j] = $sum + (($sum >> 63) & $q);
                 }
             }
         }
@@ -649,16 +657,23 @@ final class Operations
     public static function inverseNtt(Ntt $wh): Ring
     {
         $c = $wh->toArray();
+        $q = Field::Q;
         $m = 256;
         for ($len = 1; $len < 256; $len <<= 1) {
             for ($start = 0; $start < 256; $start += $len << 1) {
+                // ZETAS[1..255] are nonzero field elements.
                 --$m;
-                $z = Field::reduceOnce(Field::Q - self::ZETAS[$m]);
-                for ($j = $start; $j < $start + $len; $j++) {
+                /** @var int<1, 255> $m */
+                $z = $q - self::ZETAS[$m];
+                $end = $start + $len;
+                for ($j = $start; $j < $end; ++$j) {
                     $jl = $j + $len;
-                    $t = $c[$j];
-                    $c[$j] = Field::add($t, $c[$jl]);
-                    $c[$jl] = Field::mul($z, Field::sub($t, $c[$jl]));
+                    $u = $c[$j];
+                    $v = $c[$jl];
+                    $diff = $u - $v;
+                    $sum = $u + $v - $q;
+                    $c[$j] = $sum + (($sum >> 63) & $q);
+                    $c[$jl] = Field::mul($z, $diff + (($diff >> 63) & $q));
                 }
             }
         }
@@ -675,8 +690,8 @@ final class Operations
     public static function nttVec(array $rings): array
     {
         $v = [];
-        for ($i = 0; $i < count($rings); ++$i) {
-            $v[$i] = self::ntt($rings[$i]);
+        foreach ($rings as $ring) {
+            $v[] = self::ntt($ring);
         }
         return $v;
     }
@@ -688,8 +703,8 @@ final class Operations
     public static function invNttVec(array $vectors): array
     {
         $r = [];
-        for ($i = 0; $i < count($vectors); ++$i) {
-            $r[$i] = self::inverseNtt($vectors[$i]);
+        foreach ($vectors as $vector) {
+            $r[] = self::inverseNtt($vector);
         }
         return $r;
     }
