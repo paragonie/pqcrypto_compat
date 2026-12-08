@@ -71,7 +71,7 @@ final class Keccak extends Util
         return new self(136, 0x1F);
     }
 
-    public function absorb(string $data): self
+    public function absorb(#[\SensitiveParameter] string $data): self
     {
         $length = strlen($data);
         $offset = 0;
@@ -138,7 +138,7 @@ final class Keccak extends Util
         $this->buffer = '';
     }
 
-    private function absorbBlock(string $block): void
+    private function absorbBlock(#[\SensitiveParameter] string $block): void
     {
         $words = $this->rate >> 3;
         for ($i = 0; $i < $words; $i++) {
