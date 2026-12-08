@@ -874,17 +874,19 @@ final class Operations extends Util
     public static function ntt(RingElement $f): NttElement
     {
         $c = $f->toArray();
+        $modulus = FieldElement::Q;
         $k = 1;
         for ($len = 128; $len >= 2; $len >>= 1) {
-            for ($start = 0; $start < 256; $start += 2 * $len) {
+            for ($start = 0; $start < 256; $start += $len << 1) {
                 $zeta = self::ZETAS[$k++];
-                for ($j = 0; $j < $len; $j++) {
-                    $p = $start + $j;
-                    $q = $start + $len + $j;
+                for ($p = $start, $end = $start + $len; $p < $end; ++$p) {
+                    $q = $p + $len;
                     $a = $c[$p];
                     $t = FieldElement::mul($zeta, $c[$q]);
-                    $c[$p] = FieldElement::add($a, $t);
-                    $c[$q] = FieldElement::sub($a, $t);
+                    $sum = $a + $t - $modulus;
+                    $diff = $a - $t;
+                    $c[$p] = $sum + (($sum >> 63) & $modulus);
+                    $c[$q] = $diff + (($diff >> 63) & $modulus);
                 }
             }
         }
@@ -897,15 +899,17 @@ final class Operations extends Util
     public static function inverseNTT(NttElement $f): RingElement
     {
         $c = $f->toArray();
+        $modulus = FieldElement::Q;
         $k = 127;
         for ($len = 2; $len <= 128; $len <<= 1) {
-            for ($start = 0; $start < 256; $start += 2 * $len) {
+            for ($start = 0; $start < 256; $start += $len << 1) {
+                /** @var int<0, 127> $k */
                 $zeta = self::ZETAS[$k--];
-                for ($j = 0; $j < $len; $j++) {
-                    $p = $start + $j;
-                    $q = $start + $len + $j;
+                for ($p = $start, $end = $start + $len; $p < $end; ++$p) {
+                    $q = $p + $len;
                     $t = $c[$p];
-                    $c[$p] = FieldElement::add($t, $c[$q]);
+                    $sum = $t + $c[$q] - $modulus;
+                    $c[$p] = $sum + (($sum >> 63) & $modulus);
                     $c[$q] = FieldElement::mulSub($zeta, $c[$q], $t);
                 }
             }
@@ -934,12 +938,10 @@ final class Operations extends Util
                 $buf .= $xof->squeeze(168);
                 $bufLen += 168;
             }
-            $b0 = self::ord($buf[$bufIdx]);
-            $b1 = self::ord($buf[$bufIdx + 1]);
-            $b2 = self::ord($buf[$bufIdx + 2]);
+            $middle = self::ord($buf[$bufIdx + 1]);
+            $d1 = self::ord($buf[$bufIdx]) | (($middle & 0x0F) << 8);
+            $d2 = ($middle >> 4) | (self::ord($buf[$bufIdx + 2]) << 4);
             $bufIdx += 3;
-            $d1 = ($b0 | ($b1 << 8)) & 0xFFF;
-            $d2 = (($b1 | ($b2 << 8)) >> 4) & 0xFFF;
 
             if ($d1 < FieldElement::Q) {
                 $a[$j++] = $d1;
@@ -1298,15 +1300,10 @@ final class Operations extends Util
             $N++;
         }
 
-        $e = [];
-        for ($i = 0; $i < $k; $i++) {
-            $e[$i] = self::ntt(self::samplePolyCBD($sigma, $N, $eta1));
-            $N++;
-        }
-
         $t = [];
         for ($i = 0; $i < $k; $i++) {
-            $t[$i] = $e[$i];
+            $t[$i] = self::ntt(self::samplePolyCBD($sigma, $N, $eta1));
+            $N++;
             for ($j = 0; $j < $k; $j++) {
                 $t[$i] = self::polyAdd(
                     $t[$i],
@@ -1347,39 +1344,28 @@ final class Operations extends Util
         string $m,
         string $rnd
     ): string {
-        $N = 0;
-
         $r = [];
         for ($i = 0; $i < $k; $i++) {
             $r[$i] = self::ntt(
-                self::samplePolyCBD($rnd, $N, $eta1)
+                self::samplePolyCBD($rnd, $i, $eta1)
             );
-            $N++;
         }
 
-        $e1 = [];
+        $c = '';
         for ($i = 0; $i < $k; $i++) {
-            $e1[$i] = self::samplePolyCBD($rnd, $N, 2);
-            $N++;
-        }
-        $e2 = self::samplePolyCBD($rnd, $N, 2);
-
-        $u = [];
-        for ($i = 0; $i < $k; $i++) {
-            $u[$i] = $e1[$i];
-            for ($j = 0; $j < $k; $j++) {
-                $u[$i] = self::polyAdd(
-                    $u[$i],
-                    self::inverseNTT(
-                        self::nttMul(
-                            $ek['a'][$j * $k + $i],
-                            $r[$j]
-                        )
-                    )
+            $u = self::nttMul($ek['a'][$i], $r[0]);
+            for ($j = 1; $j < $k; $j++) {
+                $u = self::polyAdd(
+                    $u,
+                    self::nttMul($ek['a'][$j * $k + $i], $r[$j])
                 );
             }
+            $u = self::inverseNTT($u);
+            $u = self::polyAdd($u, self::samplePolyCBD($rnd, $k + $i, 2));
+            $c .= self::ringCompressAndEncode($u, $du);
         }
 
+        $e2 = self::samplePolyCBD($rnd, $k << 1, 2);
         $mu = self::ringDecodeAndDecompress1($m);
 
         $vNTT = NttElement::zero();
@@ -1394,11 +1380,6 @@ final class Operations extends Util
             $mu
         );
 
-        // Encode ciphertext.
-        $c = '';
-        for ($i = 0; $i < $k; $i++) {
-            $c .= self::ringCompressAndEncode($u[$i], $du);
-        }
         $c .= self::ringCompressAndEncode($v, $dv);
 
         return $c;

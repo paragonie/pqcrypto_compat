@@ -8,8 +8,6 @@ final class Field
     public const Q = 8380417;
     public const D = 13;
 
-    const MU_LO  = 1836545;  // 2201172575745 & 0x1FFFFF
-    const MU_MID = 1049600;  // (2201172575745 >> 21) & 0x1FFFFF
 
     public static function newFromSymmetric(int $x): int
     {
@@ -19,10 +17,8 @@ final class Field
 
     public static function reduceOnce(int $r): int
     {
-        $r1 = $r - self::Q;
-        $correction = ((self::Q - $r - 1) >> 63) & 1;
-        $mask = -$correction;
-        return $r ^ ($mask & ($r ^ $r1));
+        $r -= self::Q;
+        return $r + (($r >> 63) & self::Q);
     }
 
     public static function add(int $a, int $b): int
@@ -44,27 +40,18 @@ final class Field
     {
         $x = $a * $b;
 
-        // Inlined Barrett reduction: hi = mul64hi($x, MU)
-        // MU_HI is 0, so all $x_i * MU_HI and MU_HI * $x_i terms vanish.
-        $x0 = $x & 0x1FFFFF;
-        $x1 = ($x >> 21) & 0x1FFFFF;
-        $x2 = ($x >> 42) & 0x3FFFFF;
-
-        $c0 = $x0 * self::MU_LO;
-        $c1 = $x0 * self::MU_MID + $x1 * self::MU_LO;
-        $c2 = $x1 * self::MU_MID + $x2 * self::MU_LO;
-        $c3 = $x2 * self::MU_MID;
-        // c4 = 0 (all terms involve MU_HI)
-
-        $c1 += $c0 >> 21;
-        $c2 += $c1 >> 21;
-        $c3 += $c2 >> 21;
-
-        $hi = (($c3 & 0x1FFFFF) >> 1) + (($c3 >> 21) << 20);
-
-        // Barrett approximation: hi <= floor(x/Q), off by at most 1. Therefore, r is in [0, 2Q).
-        // One reduceOnce is sufficient to remain in [0, Q).
-        return self::reduceOnce($x - $hi * self::Q);
+        // For field elements, 0 <= x < Q^2 < 2^46.
+        // Split x into two 23-bit limbs to compute
+        //   floor(x * mu / 2^46)
+        // using products that fit in a signed 64-bit integer.
+        //   mu = floor(2^46 / Q).
+        $mu = 8396807;
+        $lo = $x & 0x7fffff;
+        $hi = $x >> 23;
+        $quotient = (($hi * $mu) + (($lo * $mu) >> 23)) >> 23;
+        // The reciprocal approximation understates x / Q by at most x / 2^46 < 1.
+        // The remainder is therefore in [0, 2Q).
+        return self::reduceOnce($x - $quotient * self::Q);
     }
 
     /**
@@ -115,34 +102,27 @@ final class Field
         $rPlus = $a & 0xFFFFFFFF;
         $twoGamma2 = $gamma2 << 1;
 
-        [$tmp, ] = self::div($rPlus, $twoGamma2);
-        $r0 = $rPlus - ($tmp * $twoGamma2);
+        // These are floor(2^33 / (2 * gamma2)) for the supported divisors.
+        // The biased input is below 2^33, so the quotient estimate is at most one low.
+        $reciprocal = match ($twoGamma2) {
+            95232 => 90200,
+            261888 => 32800,
+            190464 => 45100,
+            523776 => 16400,
+            default => throw new MLDSAInternalException('invalid reciprocal'),
+        };
+        // The bias rounds up only when the unreduced remainder exceeds gamma2.
+        $quotient = (($rPlus + $gamma2 - 1) * $reciprocal) >> 33;
+        $r0 = $rPlus - $quotient * $twoGamma2;
+        // Correct an underestimate to put r0 in (-gamma2, gamma2].
+        $roundUp = ($gamma2 - $r0) >> 63;
+        $quotient += $roundUp & 1;
+        $r0 -= $roundUp & $twoGamma2;
 
-        // Constant-time alternative to:
-        // if ($r0 > $gamma2) {
-        //     $r0 -= $twoGamma2;
-        // }
-        $mask1 = ($gamma2 - $r0) >> 63;
-        $adjustment1 = ($mask1 & $twoGamma2);
-        $r0 -= $adjustment1;
-
-        $diff = $rPlus - $r0;
-        $qMinus1 = self::Q - 1;
-
-        $temp = ($diff - $qMinus1) | ($qMinus1 - $diff);
-        $mask2 = $temp >> 63;
-
-        [$quotient,] = self::div($diff, $twoGamma2);
-
-        $normalR1 = $quotient;
-        $specialR1 = 0;
-        $normalR0 = $r0;
-        $specialR0 = $r0 - 1;
-
-        $r1 = ($mask2 & $normalR1) | (~$mask2 & $specialR1);
-        $r0 = ($mask2 & $normalR0) | (~$mask2 & $specialR0);
-
-        return [$r1, $r0];
+        // When the rounded multiple is Q - 1, use high bits 0 and decrement r0.
+        $diff = $rPlus - $r0 - (self::Q - 1);
+        $normal = ($diff | -$diff) >> 63;
+        return [$quotient & $normal, $r0 - (~$normal & 1)];
     }
 
     /**

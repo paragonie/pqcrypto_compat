@@ -54,10 +54,10 @@ abstract class XWing
                 'Seed must be ' . self::SEED_SIZE . ' bytes'
             );
         }
-        [, , $pkM, $pkX] = self::expandDecapsulationKey($seed);
+        [$key, , $pkX] = self::expandDecapsulationKey($seed);
         return [
             new DecapsulationKey($seed),
-            new EncapsulationKey($pkM . $pkX),
+            new EncapsulationKey($key['encapsulationKeyBytes'] . $pkX),
         ];
     }
 
@@ -140,25 +140,17 @@ abstract class XWing
         $ctM = substr($ciphertext, 0, self::MLKEM768_CT_SIZE);
         $ctX = substr($ciphertext, self::MLKEM768_CT_SIZE, 32);
 
-        [$skM, $skX, , $pkX] = self::expandDecapsulationKey($seed);
+        [$key, $skX, $pkX] = self::expandDecapsulationKey($seed);
 
-        // ML-KEM-768 decapsulate
-        $d = substr($skM, 0, 32);
-        $z = substr($skM, 32, 32);
-        $key = Operations::kemKeyGen(
-            self::MLKEM768_K,
-            self::MLKEM768_ETA1,
-            $d,
-            $z
-        );
+        // Reuse the polynomials and matrix produced during seed expansion.
         $ssM = Operations::kemDecaps(
             self::MLKEM768_K,
             self::MLKEM768_ETA1,
             self::MLKEM768_DU,
             self::MLKEM768_DV,
-            $z,
+            $key['z'],
             $key['h'],
-            ['t' => $key['t'], 'a' => $key['a']],
+            $key,
             $key['s'],
             $ctM
         );
@@ -168,7 +160,7 @@ abstract class XWing
     }
 
     /**
-     * @return string[]
+     * @return array{0: array, 1: string, 2: string}
      * @throws MLKemInternalException
      * @throws SodiumException
      */
@@ -189,12 +181,9 @@ abstract class XWing
             $d,
             $z
         );
-        $pkM = $key['encapsulationKeyBytes'];
-        $skM = $d . $z;
-
         $pkX = sodium_crypto_scalarmult_base($skX);
 
-        return [$skM, $skX, $pkM, $pkX];
+        return [$key, $skX, $pkX];
     }
 
     private static function combiner(
