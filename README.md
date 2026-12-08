@@ -141,6 +141,19 @@ $valid = Compat::mldsa87_verify($vk, $signature, $message);
 var_dump($valid); // bool(true)
 ```
 
+### SLH-DSA Example
+
+```php
+<?php
+declare(strict_types=1);
+use ParagonIE\PQCrypto\Compat;
+
+['signingKey' => $sk, 'verificationKey' => $vk] = Compat::slhdsa_keygen('sha2-128', 'fast');
+$signature = Compat::slhdsa_sign($sk, 'message', 'sha2-128', 'fast');
+$valid = Compat::slhdsa_verify($vk, $signature, 'message', 'sha2-128', 'fast');
+var_dump($valid); // bool(true)
+```
+
 ### Other Algorithms
 
 We also include ML-KEM-512 for completeness, but do not recommend its usage.

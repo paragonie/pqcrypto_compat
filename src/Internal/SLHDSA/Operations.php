@@ -1,0 +1,501 @@
+<?php
+declare(strict_types=1);
+namespace ParagonIE\PQCrypto\Internal\SLHDSA;
+
+use ParagonIE\PQCrypto\Exception\SLHDSAInternalException;
+use ParagonIE\PQCrypto\Util;
+use ParagonIE\PQCrypto\Internal\Keccak;
+use ParagonIE\PQCrypto\Traits\SensitiveDebugInfoTrait;
+use SensitiveParameter;
+
+/**
+ * FIPS 205 algorithms 3 through 20 and the hash suites in section 10.
+ *
+ * Tree addresses remain byte strings: the 256f tree index is an unsigned
+ * 64-bit integer, which cannot be represented by a PHP integer.
+ *
+ * @internal
+ */
+final class Operations
+{
+    use SensitiveDebugInfoTrait;
+
+    public function __construct(
+        private Params $params,
+        private string $pkSeed,
+        #[SensitiveParameter]
+        private string $skSeed = ''
+    ) {}
+
+    /**
+     * @throws SLHDSAInternalException
+     */
+    public static function prepareMessage(string $message, string $ctx): string
+    {
+        if (strlen($ctx) > 255) {
+            throw new SLHDSAInternalException('SLH-DSA context must be at most 255 bytes');
+        }
+        return "\x00" . Util::chr(strlen($ctx)) . $ctx . $message;
+    }
+
+    /**
+     * @return array{0: string, 1: string}
+     *
+     * @throws SLHDSAInternalException
+     */
+    public static function keyGenInternal(
+        Params $params,
+        #[SensitiveParameter] string $seed
+    ): array {
+        if (strlen($seed) !== 3 * $params->n) {
+            throw new SLHDSAInternalException('SLH-DSA seed must be 3 * n bytes');
+        }
+        $pkSeed = substr($seed, 2 * $params->n);
+        $ops = new self($params, $pkSeed, substr($seed, 0, $params->n));
+        $root = $ops->xmssNode(
+            0,
+            intdiv($params->h, $params->d),
+            $params->d - 1,
+            str_repeat("\x00", 8)
+        );
+        return [$seed . $root, $pkSeed . $root];
+    }
+
+    /**
+     * Encode a complete address, clearing fields when changing address types
+     */
+    private function address(
+        int $layer,
+        string $tree,
+        int $type,
+        int $keyPair = 0,
+        int $height = 0,
+        int $index = 0
+    ): string {
+        return pack('N2', $layer, 0) .
+            $tree .
+            pack('N4', $type, $keyPair, $height, $index);
+    }
+
+    private static function shake(
+        #[SensitiveParameter]
+        string $input,
+        int $length
+    ): string {
+        $hash = Keccak::shake256();
+        $hash->absorb($input);
+        return $hash->squeeze($length);
+    }
+
+    /**
+     * F, H, T_l and PRF differ only in their input and SHA2 selection.
+     */
+    private function hash(
+        string $address,
+        #[SensitiveParameter]
+        string $input,
+        bool $sha256 = false
+    ): string
+    {
+        if (str_starts_with($this->params->hash, 'shake')) {
+            return self::shake($this->pkSeed . $address . $input, $this->params->n);
+        }
+        $compressed = $address[3] .
+            substr($address, 8, 8) .
+            $address[19] .
+            substr($address, 20, 12);
+        $algorithm = ($sha256 || $this->params->n === 16) ? 'sha256' : 'sha512';
+        $blockSize = $algorithm === 'sha256' ? 64 : 128;
+        $input = $this->pkSeed
+            . str_repeat("\x00", $blockSize - $this->params->n)
+            . $compressed
+            . $input;
+        return substr(
+            hash($algorithm, $input, true),
+            0,
+            $this->params->n
+        );
+    }
+
+    private function prf(string $address): string
+    {
+        return $this->hash($address, $this->skSeed, true);
+    }
+
+    /**
+     * @return list<int>
+     */
+    private static function base2b(string $input, int $bitsPerDigit, int $count): array
+    {
+        $bits = 0;
+        $total = 0;
+        $offset = 0;
+        $digits = [];
+        for ($i = 0; $i < $count; ++$i) {
+            while ($bits < $bitsPerDigit) {
+                $total = ($total << 8) | Util::ord($input[$offset++]);
+                $bits += 8;
+            }
+            $bits -= $bitsPerDigit;
+            $digits[] = ($total >> $bits) & ((1 << $bitsPerDigit) - 1);
+            $total &= (1 << $bits) - 1;
+        }
+        return $digits;
+    }
+
+    /**
+     * @return list<int>
+     */
+    private function wotsDigits(
+        #[SensitiveParameter]
+        string $message
+    ): array {
+        $digits = self::base2b($message, 4, 2 * $this->params->n);
+        $checksum = 0;
+        foreach ($digits as $digit) {
+            $checksum += 15 - $digit;
+        }
+        return array_merge(
+            $digits,
+            self::base2b(
+                pack('n', $checksum << 4),
+                4,
+                3
+            )
+        );
+    }
+
+    private function chain(
+        #[SensitiveParameter]
+        string $node,
+        int $start,
+        int $steps,
+        int $layer,
+        #[SensitiveParameter]
+        string $tree,
+        int $leaf,
+        int $chain
+    ): string {
+        for ($j = $start; $j < $start + $steps; ++$j) {
+            $node = $this->hash(
+                $this->address($layer, $tree, 0, $leaf, $chain, $j),
+                $node,
+                true
+            );
+        }
+        return $node;
+    }
+
+    private function wotsPk(int $layer, string $tree, int $leaf): string
+    {
+        $nodes = '';
+        for ($i = 0; $i < 2 * $this->params->n + 3; ++$i) {
+            $sk = $this->prf($this->address($layer, $tree, 5, $leaf, $i));
+            $nodes .= $this->chain($sk, 0, 15, $layer, $tree, $leaf, $i);
+        }
+        return $this->hash($this->address($layer, $tree, 1, $leaf), $nodes);
+    }
+
+    private function wotsSign(string $message, int $layer, string $tree, int $leaf): string
+    {
+        $signature = '';
+        foreach ($this->wotsDigits($message) as $i => $digit) {
+            $sk = $this->prf($this->address($layer, $tree, 5, $leaf, $i));
+            $signature .= $this->chain($sk, 0, $digit, $layer, $tree, $leaf, $i);
+        }
+        return $signature;
+    }
+
+    private function wotsPkFromSig(string $signature, string $message, int $layer, string $tree, int $leaf): string
+    {
+        $nodes = '';
+        foreach ($this->wotsDigits($message) as $i => $digit) {
+            $node = substr($signature, $i * $this->params->n, $this->params->n);
+            $nodes .= $this->chain($node, $digit, 15 - $digit, $layer, $tree, $leaf, $i);
+        }
+        return $this->hash(
+            $this->address($layer, $tree, 1, $leaf),
+            $nodes
+        );
+    }
+
+    private function xmssNode(int $index, int $height, int $layer, string $tree): string
+    {
+        if ($height === 0) {
+            return $this->wotsPk($layer, $tree, $index);
+        }
+        $left = $this->xmssNode(2 * $index, $height - 1, $layer, $tree);
+        $right = $this->xmssNode(2 * $index + 1, $height - 1, $layer, $tree);
+        return $this->hash(
+            $this->address(
+                $layer,
+                $tree,
+                2,
+                0,
+                $height,
+                $index
+            ),
+            $left . $right
+        );
+    }
+
+    private function xmssSign(string $message, int $layer, string $tree, int $leaf): string
+    {
+        $signature = $this->wotsSign($message, $layer, $tree, $leaf);
+        $height = intdiv($this->params->h, $this->params->d);
+        for ($j = 0; $j < $height; ++$j) {
+            $signature .= $this->xmssNode(($leaf >> $j) ^ 1, $j, $layer, $tree);
+        }
+        return $signature;
+    }
+
+    private function xmssPkFromSig(string $signature, string $message, int $layer, string $tree, int $leaf): string
+    {
+        $wotsLength = (2 * $this->params->n + 3) * $this->params->n;
+        $node = $this->wotsPkFromSig(
+            substr($signature, 0, $wotsLength),
+            $message,
+            $layer,
+            $tree,
+            $leaf
+        );
+        $height = intdiv($this->params->h, $this->params->d);
+        for ($j = 0; $j < $height; ++$j) {
+            $auth = substr(
+                $signature,
+                $wotsLength + $j * $this->params->n,
+                $this->params->n
+            );
+            $input = (($leaf >> $j) & 1) === 0 ? $node . $auth : $auth . $node;
+            $node = $this->hash(
+                $this->address(
+                    $layer,
+                    $tree,
+                    2,
+                    0,
+                    $j + 1,
+                    $leaf >> ($j + 1)
+                ),
+                $input
+            );
+        }
+        return $node;
+    }
+
+    private function forsNode(int $index, int $height, string $tree, int $leaf): string
+    {
+        if ($height === 0) {
+            $sk = $this->prf($this->address(0, $tree, 6, $leaf, 0, $index));
+            return $this->hash(
+                $this->address(0, $tree, 3, $leaf, 0, $index),
+                $sk,
+                true
+            );
+        }
+        $left = $this->forsNode(2 * $index, $height - 1, $tree, $leaf);
+        $right = $this->forsNode(2 * $index + 1, $height - 1, $tree, $leaf);
+        return $this->hash(
+            $this->address(0, $tree, 3, $leaf, $height, $index),
+            $left . $right
+        );
+    }
+
+    private function forsSign(string $message, string $tree, int $leaf): string
+    {
+        $signature = '';
+        $a = $this->params->a;
+        foreach (self::base2b($message, $a, $this->params->k) as $i => $index) {
+            $signature .= $this->prf(
+                $this->address(0, $tree, 6, $leaf, 0, ($i << $a) + $index)
+            );
+            for ($j = 0; $j < $a; ++$j) {
+                $signature .= $this->forsNode(($i << ($a - $j)) + (($index >> $j) ^ 1), $j, $tree, $leaf);
+            }
+        }
+        return $signature;
+    }
+
+    private function forsPkFromSig(string $signature, string $message, string $tree, int $leaf): string
+    {
+        $roots = '';
+        $n = $this->params->n;
+        $a = $this->params->a;
+        foreach (self::base2b($message, $a, $this->params->k) as $i => $index) {
+            $offset = $i * ($a + 1) * $n;
+            $treeIndex = ($i << $a) + $index;
+            $node = $this->hash(
+                $this->address(0, $tree, 3, $leaf, 0, $treeIndex),
+                substr($signature, $offset, $n),
+                true
+            );
+            for ($j = 0; $j < $a; ++$j) {
+                $auth = substr($signature, $offset + ($j + 1) * $n, $n);
+                $input = (($index >> $j) & 1) === 0 ? $node . $auth : $auth . $node;
+                $treeIndex >>= 1;
+                $node = $this->hash($this->address(0, $tree, 3, $leaf, $j + 1, $treeIndex), $input);
+            }
+            $roots .= $node;
+        }
+        return $this->hash($this->address(0, $tree, 4, $leaf), $roots);
+    }
+
+    /**
+     * Logical right shift of an unsigned 64-bit tree address.
+     */
+    private static function shiftTree(string $tree, int $bits): string
+    {
+        $shifted = '';
+        $carry = 0;
+        for ($i = 0; $i < 8; ++$i) {
+            $byte = Util::ord($tree[$i]);
+            $shifted .= Util::chr(($byte >> $bits) | $carry);
+            $carry = ($byte & ((1 << $bits) - 1)) << (8 - $bits);
+        }
+        return $shifted;
+    }
+
+    /**
+     * @return array{0: string, 1: int}
+     */
+    private static function nextTree(string $tree, int $height): array
+    {
+        $leaf = unpack('n', substr($tree, 6, 2))[1] & ((1 << $height) - 1);
+        if ($height > 8) {
+            $tree = self::shiftTree($tree, 8);
+            $height -= 8;
+        }
+        return [self::shiftTree($tree, $height), $leaf];
+    }
+
+    /**
+     * @return array{0: string, 1: string, 2: int}
+     */
+    private function digest(string $randomizer, string $root, string $message): array
+    {
+        $p = $this->params;
+        $height = intdiv($p->h, $p->d);
+        $mdLength = intdiv($p->k * $p->a + 7, 8);
+        $treeBits = $p->h - $height;
+        $treeLength = intdiv($treeBits + 7, 8);
+        $leafLength = intdiv($height + 7, 8);
+        $length = $mdLength + $treeLength + $leafLength;
+        $input = $randomizer . $this->pkSeed . $root . $message;
+        if (str_starts_with($p->hash, 'shake')) {
+            $digest = self::shake($input, $length);
+        } else {
+            $algorithm = $p->n === 16 ? 'sha256' : 'sha512';
+            $seed = $randomizer . $this->pkSeed . hash($algorithm, $input, true);
+            $digest = '';
+            for ($i = 0; strlen($digest) < $length; ++$i) {
+                $digest .= hash($algorithm, $seed . pack('N', $i), true);
+            }
+        }
+        $tree = str_pad(
+            substr($digest, $mdLength, $treeLength),
+            8,
+            "\x00",
+            STR_PAD_LEFT
+        );
+        if ($treeBits < 64) {
+            $unused = 64 - $treeBits;
+            for ($i = 0; $i < intdiv($unused, 8); ++$i) {
+                $tree[$i] = "\x00";
+            }
+            if (($unused & 7) !== 0) {
+                $i = intdiv($unused, 8);
+                $tree[$i] = Util::chr(Util::ord($tree[$i]) & (255 >> ($unused & 7)));
+            }
+        }
+        $leaf = 0;
+        for ($i = 0; $i < $leafLength; ++$i) {
+            $leaf = ($leaf << 8) | Util::ord($digest[$mdLength + $treeLength + $i]);
+        }
+        return [substr($digest, 0, $mdLength), $tree, $leaf & ((1 << $height) - 1)];
+    }
+
+    /**
+     * Algorithm 19. The message must already include the domain and context.
+     * Passing null selects deterministic signing, as in RustCrypto's Signer.
+     *
+     * @throws SLHDSAInternalException
+     */
+    public static function signInternal(
+        Params $params,
+        #[SensitiveParameter]
+        string $sk,
+        string $message,
+        #[SensitiveParameter]
+        ?string $optRand = null
+    ): string {
+        $n = $params->n;
+        if (strlen($sk) !== 4 * $n || ($optRand !== null && strlen($optRand) !== $n)) {
+            throw new SLHDSAInternalException('Invalid SLH-DSA signing key or randomizer length');
+        }
+        $pkSeed = substr($sk, 2 * $n, $n);
+        $ops = new self($params, $pkSeed, substr($sk, 0, $n));
+        $skPrf = substr($sk, $n, $n);
+        $input = ($optRand ?? $pkSeed) . $message;
+        $randomizer = str_starts_with($params->hash, 'shake')
+            ? self::shake($skPrf . $input, $n)
+            : substr(
+                hash_hmac(
+                    $n === 16 ? 'sha256' : 'sha512',
+                    $input,
+                    $skPrf,
+                    true
+                ),
+                0,
+                $n
+            );
+        [$md, $tree, $leaf] = $ops->digest($randomizer, substr($sk, 3 * $n), $message);
+        $forsSig = $ops->forsSign($md, $tree, $leaf);
+        $node = $ops->forsPkFromSig($forsSig, $md, $tree, $leaf);
+        $signature = $randomizer . $forsSig;
+        $height = intdiv($params->h, $params->d);
+        for ($layer = 0; $layer < $params->d; ++$layer) {
+            $xmssSig = $ops->xmssSign($node, $layer, $tree, $leaf);
+            $signature .= $xmssSig;
+            if ($layer + 1 < $params->d) {
+                $node = $ops->xmssPkFromSig($xmssSig, $node, $layer, $tree, $leaf);
+                [$tree, $leaf] = self::nextTree($tree, $height);
+            }
+        }
+        return $signature;
+    }
+
+    /**
+     * Algorithm 20. The message must already include the domain and context.
+     *
+     * @throws SLHDSAInternalException
+     */
+    public static function verifyInternal(
+        Params $params,
+        string $vk,
+        string $signature,
+        string $message
+    ): bool {
+        $n = $params->n;
+        if (strlen($vk) !== 2 * $n || strlen($signature) !== $params->signatureLength()) {
+            throw new SLHDSAInternalException('Invalid SLH-DSA verification key or signature length');
+        }
+        $ops = new self($params, substr($vk, 0, $n));
+        [$md, $tree, $leaf] = $ops->digest(substr($signature, 0, $n), substr($vk, $n), $message);
+        $forsLength = $params->k * ($params->a + 1) * $n;
+        $node = $ops->forsPkFromSig(substr($signature, $n, $forsLength), $md, $tree, $leaf);
+        $offset = $n + $forsLength;
+        $height = intdiv($params->h, $params->d);
+        $xmssLength = (2 * $n + 3 + $height) * $n;
+        for ($layer = 0; $layer < $params->d; ++$layer) {
+            $node = $ops->xmssPkFromSig(
+                substr($signature, $offset, $xmssLength),
+                $node,
+                $layer,
+                $tree,
+                $leaf
+            );
+            $offset += $xmssLength;
+            [$tree, $leaf] = self::nextTree($tree, $height);
+        }
+        return hash_equals(substr($vk, $n), $node);
+    }
+}

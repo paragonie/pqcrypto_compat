@@ -5,6 +5,7 @@ namespace ParagonIE\PQCrypto;
 use ParagonIE\PQCrypto\Exception\MLDSAInternalException;
 use ParagonIE\PQCrypto\Exception\MLKemInternalException;
 use ParagonIE\PQCrypto\Exception\PQCryptoCompatException;
+use ParagonIE\PQCrypto\Exception\SLHDSAInternalException;
 use ParagonIE\PQCrypto\MLDSA44\SigningKey as MLDSA44SK;
 use ParagonIE\PQCrypto\MLDSA44\VerificationKey as MLDSA44VK;
 use ParagonIE\PQCrypto\MLDSA44\Signature as MLDSA44Sig;
@@ -39,6 +40,7 @@ use PQCrypto\{
     MLKem768 as ExtMLKem768,
     MLKem768\DecapsulationKey as ExtMLKem768DK,
     MLKem768\EncapsulationKey as ExtMLKem768EK,
+    SLHDSA as ExtSLHDSA,
     XWing as ExtXWing,
     XWing\DecapsulationKey as ExtXWingDK,
     XWing\EncapsulationKey as ExtXWingEK,
@@ -700,6 +702,84 @@ abstract class Compat
             is_string($dk) ? new XWingDK($dk) : $dk,
             $ciphertext
         );
+    }
+
+    /**
+     * @return array{signingKey: SLHDSA\SigningKey, verificationKey: SLHDSA\VerificationKey}
+     * @throws SLHDSAInternalException
+     */
+    public static function slhdsa_keygen(string $hash, string $speed): array
+    {
+        $slh = new SLHDSA($hash, $speed);
+        if (self::useExtension()) {
+            $ext = new ExtSLHDSA($slh->getParams()->hash, $slh->getParams()->speed);
+            [$sk, $vk] = $ext->generateKeypair();
+            return [
+                'signingKey' => $slh->importSigningKey($sk->bytes()),
+                'verificationKey' => $slh->importVerifyingKey($vk->bytes()),
+            ];
+        }
+        return $slh->keyGen();
+    }
+
+    /**
+     * @return array{signingKey: SLHDSA\SigningKey, verificationKey: SLHDSA\VerificationKey}
+     * @throws SLHDSAInternalException
+     */
+    public static function slhdsa_seed_keypair(
+        #[SensitiveParameter]
+        string $seed,
+        string $hash,
+        string $speed
+    ): array {
+        return (new SLHDSA($hash, $speed))->keyFromSeed($seed);
+    }
+
+    public static function slhdsa_sign(
+        #[SensitiveParameter]
+        string|SigningKeyInterface $sk,
+        string $message,
+        string $hash,
+        string $speed,
+        string $ctx = ''
+    ): SLHDSA\Signature {
+        $slh = new SLHDSA($hash, $speed);
+        if ($sk instanceof SLHDSA\SigningKey && !$slh->getParams()->matches($sk->getParams())) {
+            throw new SLHDSAInternalException('SLH-DSA parameter mismatch');
+        }
+        $skObj = $slh->importSigningKey(is_string($sk) ? $sk : $sk->bytes());
+        if (self::useExtension() && $ctx === '') {
+            $ext = new ExtSLHDSA($slh->getParams()->hash, $slh->getParams()->speed);
+            return $slh->importSignature($ext->importSigningKey($skObj->bytes())->sign($message));
+        }
+        return $skObj->sign($message, $ctx);
+    }
+
+    /**
+     * @throws SLHDSAInternalException
+     */
+    public static function slhdsa_verify(
+        string|VerificationKeyInterface $vk,
+        SignatureInterface|string $sig,
+        string $message,
+        string $hash,
+        string $speed,
+        string $ctx = ''
+    ): bool {
+        $slh = new SLHDSA($hash, $speed);
+        if ($vk instanceof SLHDSA\VerificationKey && !$slh->getParams()->matches($vk->getParams())) {
+            throw new SLHDSAInternalException('SLH-DSA parameter mismatch');
+        }
+        if ($sig instanceof SLHDSA\Signature && !$slh->getParams()->matches($sig->getParams())) {
+            throw new SLHDSAInternalException('SLH-DSA parameter mismatch');
+        }
+        $vkObj = $slh->importVerifyingKey(is_string($vk) ? $vk : $vk->bytes());
+        $sigObj = $slh->importSignature(is_string($sig) ? $sig : $sig->bytes());
+        if (self::useExtension() && $ctx === '') {
+            $ext = new ExtSLHDSA($slh->getParams()->hash, $slh->getParams()->speed);
+            return $ext->importVerifyingKey($vkObj->bytes())->verify($sigObj->bytes(), $message);
+        }
+        return $vkObj->verify($sigObj, $message, $ctx);
     }
 
     private static function useExtension(): bool
