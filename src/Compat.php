@@ -414,7 +414,9 @@ abstract class Compat
             $extSk = ExtMLDSA44SK::fromBytes($skBytes);
             return MLDSA44Sig::fromBytes($extSk->sign($message));
         }
-        $skObj = MLDSA44SK::fromBytes($skBytes);
+        $skObj = is_object($sk) && $sk::class === MLDSA44SK::class
+            ? $sk
+            : MLDSA44SK::fromBytes($skBytes);
         return $skObj->sign($message, $ctx);
     }
 
@@ -504,7 +506,9 @@ abstract class Compat
             $extSk = ExtMLDSA65SK::fromBytes($skBytes);
             return MLDSA65Sig::fromBytes($extSk->sign($message));
         }
-        $skObj = MLDSA65SK::fromBytes($skBytes);
+        $skObj = is_object($sk) && $sk::class === MLDSA65SK::class
+            ? $sk
+            : MLDSA65SK::fromBytes($skBytes);
         return $skObj->sign($message, $ctx);
     }
 
@@ -596,7 +600,9 @@ abstract class Compat
             $extSk = ExtMLDSA87SK::fromBytes($skBytes);
             return MLDSA87Sig::fromBytes($extSk->sign($message));
         }
-        $skObj = MLDSA87SK::fromBytes($skBytes);
+        $skObj = is_object($sk) && $sk::class === MLDSA87SK::class
+            ? $sk
+            : MLDSA87SK::fromBytes($skBytes);
         return $skObj->sign($message, $ctx);
     }
 
