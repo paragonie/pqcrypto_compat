@@ -938,19 +938,21 @@ final class Operations extends Util
                 $buf .= $xof->squeeze(168);
                 $bufLen += 168;
             }
-            $middle = self::ord($buf[$bufIdx + 1]);
-            $d1 = self::ord($buf[$bufIdx]) | (($middle & 0x0F) << 8);
-            $d2 = ($middle >> 4) | (self::ord($buf[$bufIdx + 2]) << 4);
+            $middle = \ord($buf[$bufIdx + 1]);
+            $d1 = \ord($buf[$bufIdx]) | (($middle & 0x0F) << 8);
+            $d2 = ($middle >> 4) | (\ord($buf[$bufIdx + 2]) << 4);
             $bufIdx += 3;
 
             if ($d1 < FieldElement::Q) {
-                $a[$j++] = $d1;
+                $a->{'c' . $j} = $d1;
+                ++$j;
                 if ($j >= 256) {
                     break;
                 }
             }
             if ($d2 < FieldElement::Q) {
-                $a[$j++] = $d2;
+                $a->{'c' . $j} = $d2;
+                ++$j;
             }
         }
         return $a;
@@ -975,12 +977,12 @@ final class Operations extends Util
         if ($eta === 2) {
             // 4 bits per coefficient, 2 coefficients per byte.
             for ($i = 0; $i < 256; $i += 2) {
-                $b = self::ord($B[$i >> 1]);
-                $f[$i] = FieldElement::sub(
+                $b = \ord($B[$i >> 1]);
+                $f->{'c' . $i} = FieldElement::sub(
                     ($b & 1) + (($b >> 1) & 1),
                     (($b >> 2) & 1) + (($b >> 3) & 1)
                 );
-                $f[$i + 1] = FieldElement::sub(
+                $f->{'c' . ($i + 1)} = FieldElement::sub(
                     (($b >> 4) & 1) + (($b >> 5) & 1),
                     (($b >> 6) & 1) + (($b >> 7) & 1)
                 );
@@ -990,9 +992,9 @@ final class Operations extends Util
             // 6 bits per coefficient, 4 coefficients per 3 bytes.
             $byteIdx = 0;
             for ($i = 0; $i < 256; $i += 4) {
-                $w = self::ord($B[$byteIdx])
-                    | (self::ord($B[$byteIdx + 1]) << 8)
-                    | (self::ord($B[$byteIdx + 2]) << 16);
+                $w = \ord($B[$byteIdx])
+                    | (\ord($B[$byteIdx + 1]) << 8)
+                    | (\ord($B[$byteIdx + 2]) << 16);
                 $byteIdx += 3;
                 for ($j = 0; $j < 4; $j++) {
                     $bits = ($w >> (6 * $j)) & 0x3F;
@@ -1002,7 +1004,7 @@ final class Operations extends Util
                     $y = (($bits >> 3) & 1)
                         + (($bits >> 4) & 1)
                         + (($bits >> 5) & 1);
-                    $f[$i + $j] = FieldElement::sub(
+                    $f->{'c' . ($i + $j)} = FieldElement::sub(
                         $x, $y
                     );
                 }
@@ -1020,9 +1022,9 @@ final class Operations extends Util
         $b = '';
         for ($i = 0; $i < 256; $i += 2) {
             $x = $f[$i] | ($f[$i + 1] << 12);
-            $b .= self::chr($x & 0xFF)
-                . self::chr(($x >> 8) & 0xFF)
-                . self::chr(($x >> 16) & 0xFF);
+            $b .= \chr($x & 0xFF)
+                . \chr(($x >> 8) & 0xFF)
+                . \chr(($x >> 16) & 0xFF);
         }
         return $b;
     }
@@ -1038,9 +1040,9 @@ final class Operations extends Util
         $f = NttElement::zero();
         for ($i = 0; $i < 256; $i += 2) {
             $j = ($i >> 1) * 3;
-            $d = self::ord($b[$j])
-                | (self::ord($b[$j + 1]) << 8)
-                | (self::ord($b[$j + 2]) << 16);
+            $d = \ord($b[$j])
+                | (\ord($b[$j + 1]) << 8)
+                | (\ord($b[$j + 2]) << 16);
             $f[$i] = FieldElement::checkReduced($d & 0xFFF);
             $f[$i + 1] = FieldElement::checkReduced($d >> 12);
         }
@@ -1051,8 +1053,8 @@ final class Operations extends Util
     {
         $b = str_repeat("\0", 32);
         for ($i = 0; $i < 256; $i++) {
-            $b[$i >> 3] = self::chr(
-                (self::ord($b[$i >> 3]) | (FieldElement::compress($f[$i], 1))
+            $b[$i >> 3] = \chr(
+                (\ord($b[$i >> 3]) | (FieldElement::compress($f[$i], 1))
                     <<
                 ($i & 7))
             );
@@ -1065,7 +1067,7 @@ final class Operations extends Util
         $f = RingElement::zero();
         $halfQ = (FieldElement::Q + 1) >> 1;
         for ($i = 0; $i < 256; $i++) {
-            $bit = (self::ord($b[$i >> 3]) >> ($i & 7)) & 1;
+            $bit = (\ord($b[$i >> 3]) >> ($i & 7)) & 1;
             $f[$i] = $bit * $halfQ;
         }
         return $f;
@@ -1075,7 +1077,7 @@ final class Operations extends Util
     {
         $b = '';
         for ($i = 0; $i < 256; $i += 2) {
-            $b .= self::chr(
+            $b .= \chr(
                 FieldElement::compress($f[$i], 4)
                     |
                 (FieldElement::compress($f[$i + 1], 4) << 4)
@@ -1088,7 +1090,7 @@ final class Operations extends Util
     {
         $f = RingElement::zero();
         for ($i = 0; $i < 256; $i += 2) {
-            $byte = self::ord($b[$i >> 1]);
+            $byte = \ord($b[$i >> 1]);
             $f[$i] = FieldElement::decompress($byte & 0x0F, 4);
             $f[$i + 1] = FieldElement::decompress($byte >> 4, 4);
         }
@@ -1103,11 +1105,11 @@ final class Operations extends Util
                 | (FieldElement::compress($f[$i+1], 10) << 10)
                 | (FieldElement::compress($f[$i+2], 10) << 20)
                 | (FieldElement::compress($f[$i+3], 10) << 30);
-            $b .= self::chr($x & 0xFF)
-                . self::chr(($x >> 8) & 0xFF)
-                . self::chr(($x >> 16) & 0xFF)
-                . self::chr(($x >> 24) & 0xFF)
-                . self::chr(($x >> 32) & 0xFF);
+            $b .= \chr($x & 0xFF)
+                . \chr(($x >> 8) & 0xFF)
+                . \chr(($x >> 16) & 0xFF)
+                . \chr(($x >> 24) & 0xFF)
+                . \chr(($x >> 32) & 0xFF);
         }
         return $b;
     }
@@ -1117,11 +1119,11 @@ final class Operations extends Util
         $f = RingElement::zero();
         $j = 0;
         for ($i = 0; $i < 256; $i += 4) {
-            $x = self::ord($b[$j])
-                | (self::ord($b[$j+1]) << 8)
-                | (self::ord($b[$j+2]) << 16)
-                | (self::ord($b[$j+3]) << 24)
-                | (self::ord($b[$j+4]) << 32);
+            $x = \ord($b[$j])
+                | (\ord($b[$j+1]) << 8)
+                | (\ord($b[$j+2]) << 16)
+                | (\ord($b[$j+3]) << 24)
+                | (\ord($b[$j+4]) << 32);
             $j += 5;
             $f[$i] = FieldElement::decompress($x & 0x3FF, 10);
             $f[$i+1] = FieldElement::decompress(($x >> 10) & 0x3FF, 10);
@@ -1147,7 +1149,7 @@ final class Operations extends Util
                 $bIdx += $bits;
                 $cIdx += $bits;
                 if ($bIdx === 8) {
-                    $b .= self::chr($byte & 0xFF);
+                    $b .= \chr($byte & 0xFF);
                     $byte = 0;
                     $bIdx = 0;
                 }
@@ -1166,7 +1168,7 @@ final class Operations extends Util
             $cIdx = 0;
             while ($cIdx < $d) {
                 $c |= (
-                    (self::ord($b[$byteIdx]) >> $bIdx) << $cIdx
+                    (\ord($b[$byteIdx]) >> $bIdx) << $cIdx
                 );
                 $c &= (1 << $d) - 1;
                 $bits = \min(8 - $bIdx, $d - $cIdx);
