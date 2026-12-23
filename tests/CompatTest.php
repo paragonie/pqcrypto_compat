@@ -216,6 +216,28 @@ class CompatTest extends TestCase
         $this->assertInstanceOf(VK87::class, $keys['verificationKey']);
     }
 
+    public function testMLDSARepeatedSigningWithContext(): void
+    {
+        foreach ([44, 65, 87] as $level) {
+            $keygen = "mldsa{$level}_keygen";
+            $sign = "mldsa{$level}_sign";
+            $verify = "mldsa{$level}_verify";
+            $keys = Compat::$keygen();
+            foreach (['first', 'second'] as $message) {
+                $sig = Compat::$sign($keys['signingKey'], $message, 'context');
+                $this->assertTrue(Compat::$verify($keys['verificationKey'], $sig, $message, 'context'));
+            }
+        }
+    }
+
+    public function testMLDSASigningWithDifferentKeyTypeUsesSeed(): void
+    {
+        $key = SK65::fromBytes(random_bytes(32));
+        $vk = SK44::fromBytes($key->bytes())->getVerificationKey();
+        $sig = Compat::mldsa44_sign($key, 'message', 'context');
+        $this->assertTrue(Compat::mldsa44_verify($vk, $sig, 'message', 'context'));
+    }
+
     /**
      * @throws MLDSAInternalException
      * @throws RandomException
