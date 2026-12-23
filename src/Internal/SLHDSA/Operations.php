@@ -191,8 +191,20 @@ final class Operations
         int $chain
     ): string {
         $address = $this->address($layer, $tree, 0, $leaf, $chain);
+        // WOTS hash indices are 0..14, so only the last address byte changes.
+        if (!$this->isShake) {
+            // The WOTS+ chain always uses SHA-256 for SHA-2 parameter sets.
+            $n = $this->params->n;
+            for ($j = $start; $j < $start + $steps; ++$j) {
+                $address[-1] = \chr($j);
+                $context = hash_copy($this->sha256Context);
+                hash_update($context, $address . $node);
+                $node = substr(hash_final($context, true), 0, $n);
+                unset($context);
+            }
+            return $node;
+        }
         for ($j = $start; $j < $start + $steps; ++$j) {
-            // WOTS hash indices are 0..14, so only the last address byte changes.
             $address[-1] = \chr($j);
             $node = $this->hash($address, $node, true);
         }
