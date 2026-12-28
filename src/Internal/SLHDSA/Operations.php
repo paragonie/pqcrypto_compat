@@ -77,7 +77,7 @@ final class Operations
     }
 
     /**
-     * Encode a complete address, clearing fields when changing address types
+     * Encode a compressed address for SHA-2 or a full address for SHAKE.
      */
     private function address(
         int $layer,
@@ -87,6 +87,9 @@ final class Operations
         int $height = 0,
         int $index = 0
     ): string {
+        if (!$this->isShake) {
+            return \chr($layer) . $tree . pack('CN3', $type, $keyPair, $height, $index);
+        }
         return pack('N2', $layer, 0) .
             $tree .
             pack('N4', $type, $keyPair, $height, $index);
@@ -115,16 +118,12 @@ final class Operations
         if ($this->isShake) {
             return self::shake($this->pkSeed . $address . $input, $this->params->n);
         }
-        $compressed = $address[3] .
-            substr($address, 8, 8) .
-            $address[19] .
-            substr($address, 20, 12);
         $context = hash_copy(
             ($sha256 || $this->params->n === 16)
                 ? $this->sha256Context
                 : $this->sha512Context
         );
-        hash_update($context, $compressed . $input);
+        hash_update($context, $address . $input);
         return substr(
             hash_final($context, true),
             0,
@@ -194,7 +193,7 @@ final class Operations
         $address = $this->address($layer, $tree, 0, $leaf, $chain);
         for ($j = $start; $j < $start + $steps; ++$j) {
             // WOTS hash indices are 0..14, so only the last address byte changes.
-            $address[31] = Util::chr($j);
+            $address[-1] = \chr($j);
             $node = $this->hash($address, $node, true);
         }
         return $node;
