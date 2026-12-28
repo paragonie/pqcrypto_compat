@@ -42,6 +42,7 @@
   },
   "suggest": {
     "ext-pqcrypto": "Better performance, higher assurance",
-    "ext-sodium": "Faster X-Wing KEM (only if ext-pqcrypto is not installed)"
+    "ext-openssl": "Faster SLH-DSA when openssl_digest supports 32-byte SHAKE256 output",
+    "ext-sodium": "Faster X-Wing KEM and, with native SHAKE256 support, faster SLH-DSA"
   }
 }

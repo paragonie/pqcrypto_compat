@@ -4,9 +4,12 @@ namespace ParagonIE\PQCrypto\Internal;
 
 use ParagonIE\PQCrypto\Attributes\Internal;
 use ParagonIE\PQCrypto\Util;
+use function array_slice;
+use function array_values;
 use function min;
 use function pack;
 use function str_pad;
+use function str_repeat;
 use function strlen;
 use function substr;
 use function unpack;
@@ -15,6 +18,7 @@ use function unpack;
 final class Keccak extends Util
 {
     private const ROUNDS = 24;
+    private const SHAKE256_RATE = 136;
 
     /** @var int[] Precomputed Keccak-f[1600] round constants */
     private const RC = [
@@ -37,15 +41,13 @@ final class Keccak extends Util
 
     private string $buffer = '';
     private int $rate;
-    private int $suffix;
     private bool $squeezing = false;
     private bool $hasOutputBlock = false;
     private string $squeezeBuffer = '';
 
-    private function __construct(int $rate, int $suffix = 0x1F)
+    private function __construct(int $rate)
     {
         $this->rate = $rate;
-        $this->suffix = $suffix;
         $this->state = [
             0, 0, 0, 0, 0,
             0, 0, 0, 0, 0,
@@ -60,7 +62,7 @@ final class Keccak extends Util
      */
     public static function shake128(): self
     {
-        return new self(168, 0x1F);
+        return new self(168);
     }
 
     /**
@@ -68,7 +70,23 @@ final class Keccak extends Util
      */
     public static function shake256(): self
     {
-        return new self(136, 0x1F);
+        return new self(self::SHAKE256_RATE);
+    }
+
+    /**
+     * One-shot SHAKE256. SLH-DSA's PRF, F and H fit in a single rate block
+     * and need at most four output lanes.
+     */
+    public static function shake256Digest(#[\SensitiveParameter] string $input, int $length): string
+    {
+        if (strlen($input) >= self::SHAKE256_RATE || $length > 32 || $length <= 0) {
+            return self::shake256()->absorb($input)->squeeze($length);
+        }
+
+        // Absorbing into an all-zero state just loads the padded block.
+        $block = self::pad($input, self::SHAKE256_RATE) . str_repeat("\0", 64);
+        $state = self::permute(array_values(unpack('P*', $block)));
+        return substr(pack('P4', $state[0], $state[1], $state[2], $state[3]), 0, $length);
     }
 
     public function absorb(#[\SensitiveParameter] string $data): self
@@ -122,46 +140,45 @@ final class Keccak extends Util
         return $output;
     }
 
+    private static function pad(#[\SensitiveParameter] string $input, int $rate): string
+    {
+        // The SHAKE suffix and final padding bit can share the last byte.
+        $pad = str_pad($input . "\x1f", $rate, "\0");
+        $last = $rate - 1;
+        $pad[$last] = $pad[$last] | "\x80";
+        return $pad;
+    }
+
     private function finalize(): void
     {
-        $padLen = strlen($this->buffer);
-        $pad = str_pad($this->buffer, $this->rate, "\0");
-
-        $pad[$padLen] = self::chr(
-            self::ord($pad[$padLen]) | $this->suffix
-        );
-        $last = $this->rate - 1;
-        $pad[$last] = self::chr(self::ord($pad[$last]) | 0x80);
-
-        $this->absorbBlock($pad);
+        $this->absorbBlock(self::pad($this->buffer, $this->rate));
         $this->squeezing = true;
         $this->buffer = '';
     }
 
     private function absorbBlock(#[\SensitiveParameter] string $block): void
     {
-        $words = $this->rate >> 3;
-        for ($i = 0; $i < $words; $i++) {
-            $this->state[$i] ^= unpack('P', $block, $i << 3)[1];
+        // unpack() numbers the little-endian lanes from 1.
+        foreach (unpack('P*', $block) as $i => $word) {
+            $this->state[$i - 1] ^= $word;
         }
-        $this->permute();
+        $this->state = self::permute($this->state);
     }
 
     private function squeezeBlock(): string
     {
         if ($this->hasOutputBlock) {
-            $this->permute();
+            $this->state = self::permute($this->state);
         }
         $this->hasOutputBlock = true;
-        $block = '';
-        $words = $this->rate >> 3;
-        for ($i = 0; $i < $words; $i++) {
-            $block .= pack('P', $this->state[$i]);
-        }
-        return $block;
+        return pack('P*', ...array_slice($this->state, 0, $this->rate >> 3));
     }
 
-    private function permute(): void
+    /**
+     * @param int[] $state
+     * @return int[]
+     */
+    private static function permute(#[\SensitiveParameter] array $state): array
     {
         [
             $s0, $s1, $s2, $s3, $s4,
@@ -169,7 +186,7 @@ final class Keccak extends Util
             $s10, $s11, $s12, $s13, $s14,
             $s15, $s16, $s17, $s18, $s19,
             $s20, $s21, $s22, $s23, $s24
-        ] = $this->state;
+        ] = $state;
 
         for ($round = 0; $round < self::ROUNDS; $round++) {
             // θ — inline rotl64($c, 1) to avoid 5 calls/round
@@ -272,7 +289,7 @@ final class Keccak extends Util
             // ι
             $s0 ^= self::RC[$round];
         }
-        $this->state = [
+        return [
             $s0, $s1, $s2, $s3, $s4,
             $s5, $s6, $s7, $s8, $s9,
             $s10, $s11, $s12, $s13, $s14,
