@@ -7,13 +7,25 @@ use ParagonIE\PQCrypto\Exception\SLHDSAInternalException;
 use ParagonIE\PQCrypto\Util;
 use ParagonIE\PQCrypto\Internal\Keccak;
 use ParagonIE\PQCrypto\Traits\SensitiveDebugInfoTrait;
+use ReflectionFunction;
 use SensitiveParameter;
+use function function_exists;
+use function hash_final;
+use function hash_update;
+use function in_array;
+use function openssl_digest;
+use function openssl_get_md_methods;
+use function pack;
+use function sodium_crypto_xof_shake256;
+use function strlen;
+use function substr;
+use function unpack;
 
 /**
  * FIPS 205 algorithms 3 through 20 and the hash suites in section 10.
  *
- * Tree addresses remain byte strings: the 256f tree index is an unsigned
- * 64-bit integer, which cannot be represented by a PHP integer.
+ * Tree addresses use eight big-endian bytes to preserve all 64 bits of
+ * the unsigned 256f tree index.
  *
  * @internal
  */
@@ -87,12 +99,10 @@ final class Operations
         int $height = 0,
         int $index = 0
     ): string {
-        if (!$this->isShake) {
-            return \chr($layer) . $tree . pack('CN3', $type, $keyPair, $height, $index);
-        }
-        return pack('N2', $layer, 0) .
-            $tree .
-            pack('N4', $type, $keyPair, $height, $index);
+        // FIPS 205 section 10.2. Encode ADRS_c directly for SHA2.
+        return $this->isShake
+            ? pack('Nx4a8N4', $layer, $tree, $type, $keyPair, $height, $index)
+            : pack('Ca8CN3', $layer, $tree, $type, $keyPair, $height, $index);
     }
 
     private static function shake(
@@ -100,9 +110,30 @@ final class Operations
         string $input,
         int $length
     ): string {
-        $hash = Keccak::shake256();
-        $hash->absorb($input);
-        return $hash->squeeze($length);
+        // Only cache capabilities, never inputs, outputs or secret state.
+        static $sodium, $openssl;
+        $sodium ??= function_exists('sodium_crypto_xof_shake256')
+            && (new ReflectionFunction('sodium_crypto_xof_shake256'))->getExtensionName() === 'sodium';
+        if ($sodium) {
+            return sodium_crypto_xof_shake256($length, $input);
+        }
+
+        // openssl_digest cannot request an XOF length. Some builds expose
+        // SHAKE256 but return no bytes. Check a public test input once.
+        if ($length <= 32) {
+            $openssl ??= function_exists('openssl_digest')
+                && (new ReflectionFunction('openssl_digest'))->getExtensionName() === 'openssl'
+                && function_exists('openssl_get_md_methods')
+                && in_array('shake256', openssl_get_md_methods(), true)
+                && openssl_digest('', 'shake256', true) === Keccak::shake256()->squeeze(32);
+            if ($openssl) {
+                $digest = openssl_digest($input, 'shake256', true);
+                if ($digest !== false && strlen($digest) === 32) {
+                    return substr($digest, 0, $length);
+                }
+            }
+        }
+        return Keccak::shake256Digest($input, $length);
     }
 
     /**
@@ -118,11 +149,9 @@ final class Operations
         if ($this->isShake) {
             return self::shake($this->pkSeed . $address . $input, $this->params->n);
         }
-        $context = hash_copy(
-            ($sha256 || $this->params->n === 16)
-                ? $this->sha256Context
-                : $this->sha512Context
-        );
+        $context = clone (($sha256 || $this->params->n === 16)
+            ? $this->sha256Context
+            : $this->sha512Context);
         hash_update($context, $address . $input);
         return substr(
             hash_final($context, true),
@@ -164,19 +193,20 @@ final class Operations
         #[SensitiveParameter]
         string $message
     ): array {
-        $digits = self::base2b($message, 4, 2 * $this->params->n);
+        // All parameter sets use w = 16 and three checksum digits.
+        $digits = [];
         $checksum = 0;
-        foreach ($digits as $digit) {
-            $checksum += 15 - $digit;
+        foreach (unpack('C*', $message) as $byte) {
+            $high = $byte >> 4;
+            $low = $byte & 15;
+            $digits[] = $high;
+            $digits[] = $low;
+            $checksum += 30 - $high - $low;
         }
-        return array_merge(
-            $digits,
-            self::base2b(
-                pack('n', $checksum << 4),
-                4,
-                3
-            )
-        );
+        $digits[] = $checksum >> 8;
+        $digits[] = ($checksum >> 4) & 15;
+        $digits[] = $checksum & 15;
+        return $digits;
     }
 
     private function chain(
@@ -191,22 +221,25 @@ final class Operations
         int $chain
     ): string {
         $address = $this->address($layer, $tree, 0, $leaf, $chain);
+        $end = $start + $steps;
+        $n = $this->params->n;
         // WOTS hash indices are 0..14, so only the last address byte changes.
         if (!$this->isShake) {
             // The WOTS+ chain always uses SHA-256 for SHA-2 parameter sets.
-            $n = $this->params->n;
-            for ($j = $start; $j < $start + $steps; ++$j) {
-                $address[-1] = \chr($j);
-                $context = hash_copy($this->sha256Context);
+            $seeded = $this->sha256Context;
+            for ($j = $start; $j < $end; ++$j) {
+                $address[-1] = pack('C', $j);
+                $context = clone $seeded;
                 hash_update($context, $address . $node);
                 $node = substr(hash_final($context, true), 0, $n);
                 unset($context);
             }
             return $node;
         }
-        for ($j = $start; $j < $start + $steps; ++$j) {
-            $address[-1] = \chr($j);
-            $node = $this->hash($address, $node, true);
+        $prefix = $this->pkSeed . $address;
+        for ($j = $start; $j < $end; ++$j) {
+            $prefix[-1] = pack('C', $j);
+            $node = self::shake($prefix . $node, $n);
         }
         return $node;
     }
@@ -214,7 +247,8 @@ final class Operations
     private function wotsPk(int $layer, string $tree, int $leaf): string
     {
         $nodes = '';
-        for ($i = 0; $i < 2 * $this->params->n + 3; ++$i) {
+        $chains = 2 * $this->params->n + 3;
+        for ($i = 0; $i < $chains; ++$i) {
             $sk = $this->prf($this->address($layer, $tree, 5, $leaf, $i));
             $nodes .= $this->chain($sk, 0, 15, $layer, $tree, $leaf, $i);
         }
@@ -365,31 +399,16 @@ final class Operations
     }
 
     /**
-     * Logical right shift of an unsigned 64-bit tree address.
-     */
-    private static function shiftTree(string $tree, int $bits): string
-    {
-        $shifted = '';
-        $carry = 0;
-        for ($i = 0; $i < 8; ++$i) {
-            $byte = Util::ord($tree[$i]);
-            $shifted .= Util::chr(($byte >> $bits) | $carry);
-            $carry = ($byte & ((1 << $bits) - 1)) << (8 - $bits);
-        }
-        return $shifted;
-    }
-
-    /**
      * @return array{0: string, 1: int}
      */
     private static function nextTree(string $tree, int $height): array
     {
-        $leaf = unpack('n', substr($tree, 6, 2))[1] & ((1 << $height) - 1);
-        if ($height > 8) {
-            $tree = self::shiftTree($tree, 8);
-            $height -= 8;
-        }
-        return [self::shiftTree($tree, $height), $leaf];
+        $index = unpack('J', $tree)[1];
+        $leaf = $index & ((1 << $height) - 1);
+        // PHP right shifts are signed. Mask off the sign extension for
+        // 256f, where the initial tree index can have its high bit set.
+        $parent = ($index >> $height) & (PHP_INT_MAX >> ($height - 1));
+        return [pack('J', $parent), $leaf];
     }
 
     /**

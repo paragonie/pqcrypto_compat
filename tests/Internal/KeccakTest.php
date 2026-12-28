@@ -5,13 +5,36 @@ namespace ParagonIE\PQCrypto\Tests\Internal;
 use ParagonIE\PQCrypto\Internal\Keccak;
 use PHPUnit\Framework\Attributes\{
     CoversClass,
-    DataProvider
+    DataProvider,
+    TestWith
 };
 use PHPUnit\Framework\TestCase;
 
 #[CoversClass(Keccak::class)]
 final class KeccakTest extends TestCase
 {
+    #[TestWith([0])]
+    #[TestWith([64])]
+    #[TestWith([80])]
+    #[TestWith([96])]
+    #[TestWith([128])]
+    #[TestWith([135])]
+    #[TestWith([136])]
+    #[TestWith([137])]
+    #[TestWith([272])]
+    public function testShake256DigestMatchesStreamingAtBlockBoundaries(int $size): void
+    {
+        $input = substr(str_repeat("\xff\x00\x80\x01", 68), 0, $size);
+        $expected = Keccak::shake256()->absorb($input)->squeeze(137);
+        foreach ([0, 1, 16, 24, 32, 33, 49, 137] as $length) {
+            $this->assertSame(
+                substr($expected, 0, $length),
+                Keccak::shake256Digest($input, $length),
+                "SHAKE256 with $size input bytes and $length output bytes"
+            );
+        }
+    }
+
     public static function shakeVectors(): array
     {
         return [
