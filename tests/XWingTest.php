@@ -36,7 +36,7 @@ final class XWingTest extends TestCase
             1087 => '3f1fa29161f48b49f461434a19344f8af7463eaeb4d7914dab3dbb2ef8ffb4ee',
         ] as $offset => $expected) {
             $ciphertext = $enc['ciphertext'];
-            $ciphertext[$offset] = chr(ord($ciphertext[$offset]) ^ 1);
+            $ciphertext[$offset] = $ciphertext[$offset] ^ "\x01";
             $rejected = XWing::decapsulate($secret, $ciphertext);
             $this->assertNotSame($enc['sharedKey'], $rejected);
             $this->assertSame($expected, bin2hex($rejected));

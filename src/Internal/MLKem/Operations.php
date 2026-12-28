@@ -8,7 +8,7 @@ use ParagonIE\PQCrypto\Internal\Keccak;
 use ParagonIE\PQCrypto\Util;
 use function hash;
 use function hash_equals;
-use function str_repeat;
+use function pack;
 use function strlen;
 use function substr;
 
@@ -927,20 +927,22 @@ final class Operations extends Util
     {
         $xof = Keccak::shake128();
         $xof->absorb($rho . self::chr($ii) . self::chr($jj));
-        $buf = $xof->squeeze(504);
+        $buf = self::stringToByteArray($xof->squeeze(504));
         $bufLen = 504;
         $bufIdx = 0;
 
         $a = NttElement::zero();
         $j = 0;
         while ($j < 256) {
-            if ($bufIdx + 3 > $bufLen) {
-                $buf .= $xof->squeeze(168);
-                $bufLen += 168;
+            // Each SHAKE128 block contains exactly 56 three-byte groups.
+            if ($bufIdx === $bufLen) {
+                $buf = self::stringToByteArray($xof->squeeze(168));
+                $bufLen = 168;
+                $bufIdx = 0;
             }
-            $middle = \ord($buf[$bufIdx + 1]);
-            $d1 = \ord($buf[$bufIdx]) | (($middle & 0x0F) << 8);
-            $d2 = ($middle >> 4) | (\ord($buf[$bufIdx + 2]) << 4);
+            $middle = $buf[$bufIdx + 1];
+            $d1 = $buf[$bufIdx] | (($middle & 0x0F) << 8);
+            $d2 = ($middle >> 4) | ($buf[$bufIdx + 2] << 4);
             $bufIdx += 3;
 
             if ($d1 < FieldElement::Q) {
@@ -970,14 +972,14 @@ final class Operations extends Util
     ): RingElement {
         $prf = Keccak::shake256();
         $prf->absorb($sigma . self::chr($counter));
-        $B = $prf->squeeze(64 * $eta);
+        $B = self::stringToByteArray($prf->squeeze(64 * $eta));
 
         $f = RingElement::zero();
 
         if ($eta === 2) {
             // 4 bits per coefficient, 2 coefficients per byte.
             for ($i = 0; $i < 256; $i += 2) {
-                $b = \ord($B[$i >> 1]);
+                $b = $B[$i >> 1];
                 $f->{'c' . $i} = FieldElement::sub(
                     ($b & 1) + (($b >> 1) & 1),
                     (($b >> 2) & 1) + (($b >> 3) & 1)
@@ -992,9 +994,9 @@ final class Operations extends Util
             // 6 bits per coefficient, 4 coefficients per 3 bytes.
             $byteIdx = 0;
             for ($i = 0; $i < 256; $i += 4) {
-                $w = \ord($B[$byteIdx])
-                    | (\ord($B[$byteIdx + 1]) << 8)
-                    | (\ord($B[$byteIdx + 2]) << 16);
+                $w = $B[$byteIdx]
+                    | ($B[$byteIdx + 1] << 8)
+                    | ($B[$byteIdx + 2] << 16);
                 $byteIdx += 3;
                 for ($j = 0; $j < 4; $j++) {
                     $bits = ($w >> (6 * $j)) & 0x3F;
@@ -1021,10 +1023,9 @@ final class Operations extends Util
     {
         $b = '';
         for ($i = 0; $i < 256; $i += 2) {
-            $x = $f[$i] | ($f[$i + 1] << 12);
-            $b .= \chr($x & 0xFF)
-                . \chr(($x >> 8) & 0xFF)
-                . \chr(($x >> 16) & 0xFF);
+            $x = $f->{'c' . $i} | ($f->{'c' . ($i + 1)} << 12);
+            // Two 12-bit coefficients form one little-endian 24-bit word.
+            $b .= pack('vC', $x & 0xFFFF, $x >> 16);
         }
         return $b;
     }
@@ -1038,61 +1039,59 @@ final class Operations extends Util
             throw new MLKemInternalException('Invalid encoding length');
         }
         $f = NttElement::zero();
+        $bytes = self::stringToByteArray($b);
         for ($i = 0; $i < 256; $i += 2) {
             $j = ($i >> 1) * 3;
-            $d = \ord($b[$j])
-                | (\ord($b[$j + 1]) << 8)
-                | (\ord($b[$j + 2]) << 16);
-            $f[$i] = FieldElement::checkReduced($d & 0xFFF);
-            $f[$i + 1] = FieldElement::checkReduced($d >> 12);
+            $d = $bytes[$j] | ($bytes[$j + 1] << 8) | ($bytes[$j + 2] << 16);
+            $f->{'c' . $i} = FieldElement::checkReduced($d & 0xFFF);
+            $f->{'c' . ($i + 1)} = FieldElement::checkReduced($d >> 12);
         }
         return $f;
     }
 
     public static function ringCompressAndEncode1(RingElement $f): string
     {
-        $b = str_repeat("\0", 32);
-        for ($i = 0; $i < 256; $i++) {
-            $b[$i >> 3] = \chr(
-                (\ord($b[$i >> 3]) | (FieldElement::compress($f[$i], 1))
-                    <<
-                ($i & 7))
-            );
+        $bytes = [];
+        for ($i = 0; $i < 256; $i += 8) {
+            $byte = 0;
+            for ($j = 0; $j < 8; ++$j) {
+                $byte |= FieldElement::compress($f->{'c' . ($i + $j)}, 1) << $j;
+            }
+            $bytes[] = $byte;
         }
-        return $b;
+        return self::byteArrayToString($bytes);
     }
 
     public static function ringDecodeAndDecompress1(string $b): RingElement
     {
         $f = RingElement::zero();
+        $bytes = self::stringToByteArray($b);
         $halfQ = (FieldElement::Q + 1) >> 1;
         for ($i = 0; $i < 256; $i++) {
-            $bit = (\ord($b[$i >> 3]) >> ($i & 7)) & 1;
-            $f[$i] = $bit * $halfQ;
+            $bit = ($bytes[$i >> 3] >> ($i & 7)) & 1;
+            $f->{'c' . $i} = $bit * $halfQ;
         }
         return $f;
     }
 
     public static function ringCompressAndEncode4(RingElement $f): string
     {
-        $b = '';
+        $bytes = [];
         for ($i = 0; $i < 256; $i += 2) {
-            $b .= \chr(
-                FieldElement::compress($f[$i], 4)
-                    |
-                (FieldElement::compress($f[$i + 1], 4) << 4)
-            );
+            $bytes[] = FieldElement::compress($f->{'c' . $i}, 4)
+                | (FieldElement::compress($f->{'c' . ($i + 1)}, 4) << 4);
         }
-        return $b;
+        return self::byteArrayToString($bytes);
     }
 
     public static function ringDecodeAndDecompress4(string $b): RingElement
     {
         $f = RingElement::zero();
+        $bytes = self::stringToByteArray($b);
         for ($i = 0; $i < 256; $i += 2) {
-            $byte = \ord($b[$i >> 1]);
-            $f[$i] = FieldElement::decompress($byte & 0x0F, 4);
-            $f[$i + 1] = FieldElement::decompress($byte >> 4, 4);
+            $byte = $bytes[$i >> 1];
+            $f->{'c' . $i} = FieldElement::decompress($byte & 0x0F, 4);
+            $f->{'c' . ($i + 1)} = FieldElement::decompress($byte >> 4, 4);
         }
         return $f;
     }
@@ -1101,15 +1100,12 @@ final class Operations extends Util
     {
         $b = '';
         for ($i = 0; $i < 256; $i += 4) {
-            $x = FieldElement::compress($f[$i], 10)
-                | (FieldElement::compress($f[$i+1], 10) << 10)
-                | (FieldElement::compress($f[$i+2], 10) << 20)
-                | (FieldElement::compress($f[$i+3], 10) << 30);
-            $b .= \chr($x & 0xFF)
-                . \chr(($x >> 8) & 0xFF)
-                . \chr(($x >> 16) & 0xFF)
-                . \chr(($x >> 24) & 0xFF)
-                . \chr(($x >> 32) & 0xFF);
+            $x = FieldElement::compress($f->{'c' . $i}, 10)
+                | (FieldElement::compress($f->{'c' . ($i + 1)}, 10) << 10)
+                | (FieldElement::compress($f->{'c' . ($i + 2)}, 10) << 20)
+                | (FieldElement::compress($f->{'c' . ($i + 3)}, 10) << 30);
+            // Four 10-bit coefficients form one little-endian 40-bit word.
+            $b .= pack('VC', $x & 0xFFFFFFFF, $x >> 32);
         }
         return $b;
     }
@@ -1117,69 +1113,57 @@ final class Operations extends Util
     public static function ringDecodeAndDecompress10(string $b): RingElement
     {
         $f = RingElement::zero();
+        $bytes = self::stringToByteArray($b);
         $j = 0;
         for ($i = 0; $i < 256; $i += 4) {
-            $x = \ord($b[$j])
-                | (\ord($b[$j+1]) << 8)
-                | (\ord($b[$j+2]) << 16)
-                | (\ord($b[$j+3]) << 24)
-                | (\ord($b[$j+4]) << 32);
+            $x = $bytes[$j]
+                | ($bytes[$j + 1] << 8)
+                | ($bytes[$j + 2] << 16)
+                | ($bytes[$j + 3] << 24)
+                | ($bytes[$j + 4] << 32);
             $j += 5;
-            $f[$i] = FieldElement::decompress($x & 0x3FF, 10);
-            $f[$i+1] = FieldElement::decompress(($x >> 10) & 0x3FF, 10);
-            $f[$i+2] = FieldElement::decompress(($x >> 20) & 0x3FF, 10);
-            $f[$i+3] = FieldElement::decompress(($x >> 30) & 0x3FF, 10);
+            $f->{'c' . $i} = FieldElement::decompress($x & 0x3FF, 10);
+            $f->{'c' . ($i + 1)} = FieldElement::decompress(($x >> 10) & 0x3FF, 10);
+            $f->{'c' . ($i + 2)} = FieldElement::decompress(($x >> 20) & 0x3FF, 10);
+            $f->{'c' . ($i + 3)} = FieldElement::decompress(($x >> 30) & 0x3FF, 10);
         }
         return $f;
     }
 
     private static function ringCompressAndEncodeGeneric(RingElement $f, int $d): string
     {
-        $b = '';
-        $byte = 0;
-        $bIdx = 0;
-        for ($i = 0; $i < 256; $i++) {
-            $compressed = FieldElement::compress($f[$i], $d);
-            $cIdx = 0;
-            while ($cIdx < $d) {
-                $byte |= (
-                        ($compressed >> $cIdx) & 0xFF
-                    ) << $bIdx;
-                $bits = \min(8 - $bIdx, $d - $cIdx);
-                $bIdx += $bits;
-                $cIdx += $bits;
-                if ($bIdx === 8) {
-                    $b .= \chr($byte & 0xFF);
-                    $byte = 0;
-                    $bIdx = 0;
-                }
+        // With 5- or 11-bit coefficients, at most 18 bits are pending.
+        $bytes = [];
+        $buffer = 0;
+        $bits = 0;
+        for ($i = 0; $i < 256; ++$i) {
+            $buffer |= FieldElement::compress($f->{'c' . $i}, $d) << $bits;
+            $bits += $d;
+            while ($bits >= 8) {
+                $bytes[] = $buffer & 0xFF;
+                $buffer >>= 8;
+                $bits -= 8;
             }
         }
-        return $b;
+        return self::byteArrayToString($bytes);
     }
 
     private static function ringDecodeAndDecompressGeneric(string $b, int $d): RingElement
     {
         $f = RingElement::zero();
-        $bIdx = 0;
-        $byteIdx = 0;
-        for ($i = 0; $i < 256; $i++) {
-            $c = 0;
-            $cIdx = 0;
-            while ($cIdx < $d) {
-                $c |= (
-                    (\ord($b[$byteIdx]) >> $bIdx) << $cIdx
-                );
-                $c &= (1 << $d) - 1;
-                $bits = \min(8 - $bIdx, $d - $cIdx);
-                $bIdx += $bits;
-                $cIdx += $bits;
-                if ($bIdx === 8) {
-                    $byteIdx++;
-                    $bIdx = 0;
-                }
+        $bytes = self::stringToByteArray($b);
+        $mask = (1 << $d) - 1;
+        $offset = 0;
+        $buffer = 0;
+        $bits = 0;
+        for ($i = 0; $i < 256; ++$i) {
+            while ($bits < $d) {
+                $buffer |= $bytes[$offset++] << $bits;
+                $bits += 8;
             }
-            $f[$i] = FieldElement::decompress($c, $d);
+            $f->{'c' . $i} = FieldElement::decompress($buffer & $mask, $d);
+            $buffer >>= $d;
+            $bits -= $d;
         }
         return $f;
     }
