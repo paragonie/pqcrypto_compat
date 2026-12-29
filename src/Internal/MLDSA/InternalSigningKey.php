@@ -74,6 +74,7 @@ class InternalSigningKey
          */
         [$s1, $s2] = Operations::expandS($params, $rhoPrime);
         $s1hat = Operations::nttVec($s1);
+        unset($s1);
         $s2hat = Operations::nttVec($s2);
         $tmp = Operations::invNttVec(
             Operations::matrixVectorNtt($params, $A_hat, $s1hat)
@@ -83,6 +84,7 @@ class InternalSigningKey
          * @var Ring[] $t0
          */
         [$t1, $t0] = Operations::power2roundVec(Operations::addVector($tmp, $s2));
+        unset($tmp, $s2);
         $pk = Operations::pkEncode($params, $rho, $t1);
         $tr = Operations::H($pk, 64);
         $vk = new InternalVerificationKey($params, $rho, $t1);
@@ -120,22 +122,30 @@ class InternalSigningKey
             $w = Operations::invNttVec(
                 Operations::matrixVectorNtt($this->params, $Ahat, Operations::nttVec($y))
             );
-            $w1 = Operations::highBitsVec($this->params, $w);
-            $w1encoded = Operations::w1Encode($this->params, $w1);
+            $w1encoded = Operations::w1Encode(
+                $this->params,
+                Operations::highBitsVec($this->params, $w)
+            );
             $c_tilde = Operations::H($mu . $w1encoded, $lambda >> 2);
             $c = Operations::sampleInBall($this->params, $c_tilde);
             $c_hat = Operations::ntt(Ring::fromSymmetric($c));
 
             $cs1 = Operations::invNttVec(Operations::scalarVectorNtt($c_hat, $this->s1hat));
-            $cs2 = Operations::invNttVec(Operations::scalarVectorNtt($c_hat, $this->s2hat));
             $z = Operations::addVector($y, $cs1);
+            unset($y, $cs1);
 
-            $r0 = Operations::lowBitsVec($this->params, Operations::subVector($w, $cs2));
+            // Both the low bits and the hint use the same difference.
+            $cs2 = Operations::invNttVec(Operations::scalarVectorNtt($c_hat, $this->s2hat));
+            $wMinusCs2 = Operations::subVector($w, $cs2);
+            unset($w, $cs2);
+            $r0 = Operations::lowBitsVec($this->params, $wMinusCs2);
 
             // Rejection sampling:
             $z_inf = Operations::infinityNormVec($z);
             $r0_inf = Operations::infinityNormVec(Operations::ringVectorFromSymmetric($r0));
+            unset($r0);
             if ($z_inf >= $gamma1_beta || $r0_inf >= $gamma2_beta) {
+                unset($wMinusCs2);
                 $z = null;
                 $h = null;
                 continue;
@@ -143,9 +153,12 @@ class InternalSigningKey
 
             $ct0 = Operations::invNttVec(Operations::scalarVectorNtt($c_hat, $this->t0hat));
             $minus_ct0 = Operations::negateVector($ct0);
-            $w_cs2_ct0 = Operations::addVector(Operations::subVector($w, $cs2), $ct0);
+            $w_cs2_ct0 = Operations::addVector($wMinusCs2, $ct0);
+            unset($wMinusCs2);
             $ct0_inf = Operations::infinityNormVec($ct0);
+            unset($ct0);
             $h = Operations::makeHintVec($this->params, $minus_ct0, $w_cs2_ct0);
+            unset($minus_ct0, $w_cs2_ct0);
             if ($ct0_inf >= $gamma2) {
                 $z = null;
                 $h = null;

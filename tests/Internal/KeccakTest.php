@@ -13,6 +13,22 @@ use PHPUnit\Framework\TestCase;
 #[CoversClass(Keccak::class)]
 final class KeccakTest extends TestCase
 {
+    #[TestWith(['shake128'])]
+    #[TestWith(['shake256'])]
+    public function testCloneKeepsIndependentState(string $factory): void
+    {
+        $prefix = str_repeat('x', 200);
+        $left = Keccak::$factory()->absorb($prefix);
+        $right = clone $left;
+        $left->absorb('a');
+        $right->absorb('b');
+        $this->assertSame(Keccak::$factory()->absorb($prefix . 'a')->squeeze(40), $left->squeeze(40));
+        $this->assertSame(Keccak::$factory()->absorb($prefix . 'b')->squeeze(40), $right->squeeze(40));
+
+        $copy = clone $left;
+        $this->assertSame($left->squeeze(200), $copy->squeeze(200));
+    }
+
     #[TestWith([0])]
     #[TestWith([64])]
     #[TestWith([80])]

@@ -4,7 +4,6 @@ namespace ParagonIE\PQCrypto\Internal\MLDSA;
 
 use ParagonIE\PQCrypto\Attributes\Internal;
 use ParagonIE\PQCrypto\Exception\MLDSAInternalException;
-use ParagonIE\PQCrypto\SignatureInterface;
 use ParagonIE\PQCrypto\Util;
 
 #[Internal]
@@ -63,6 +62,9 @@ class InternalVerificationKey
         return new InternalVerificationKey($params, $rho, $t1);
     }
 
+    /**
+     * @throws MLDSAInternalException
+     */
     public function verifyInternal(InternalSignature $signature, string $Mprime): bool
     {
         if ($this->cachedAhat === null) {
@@ -76,21 +78,25 @@ class InternalVerificationKey
 
         $c = Operations::sampleInBall($this->params, $signature->c_tilde);
 
-        $z_hat = Operations::nttVec(Operations::ringVectorFromSymmetric($signature->z));
-        $c_hat = Operations::ntt(Ring::fromSymmetric($c));
-
-        $t1_2d = Operations::scalarVectorMul(1 << 13, $this->t1);
-        $t1_2d_hat = Operations::nttVec($t1_2d);
-        $ct1_2d_hat = Operations::scalarVectorNtt($c_hat, $t1_2d_hat);
+        $z = Operations::ringVectorFromSymmetric($signature->z);
+        $z_inf = Operations::infinityNormVec($z);
+        $z_hat = Operations::nttVec($z);
+        unset($z);
         $Az_hat = Operations::matrixVectorNtt($this->params, $Ahat, $z_hat);
+        unset($z_hat);
+
+        $c_hat = Operations::ntt(Ring::fromSymmetric($c));
+        $t1_2d_hat = Operations::nttVec(Operations::scalarVectorMul(1 << 13, $this->t1));
+        $ct1_2d_hat = Operations::scalarVectorNtt($c_hat, $t1_2d_hat);
+        unset($t1_2d_hat);
 
         $w_approx = Operations::invNttVec(Operations::subVector($Az_hat, $ct1_2d_hat));
+        unset($Az_hat, $ct1_2d_hat);
         $w1 = Operations::useHintVec($this->params, $signature->h, $w_approx);
         $w1_encoded = Operations::w1Encode($this->params, $w1);
 
         $c_tilde_prime = Operations::H($mu . $w1_encoded, $this->params->lambda() >> 2);
 
-        $z_inf = Operations::infinityNormVec(Operations::ringVectorFromSymmetric($signature->z));
         $bound = (1 << $this->params->logGamma1()) - $this->params->beta();
 
         return $z_inf < $bound && hash_equals($signature->c_tilde, $c_tilde_prime);

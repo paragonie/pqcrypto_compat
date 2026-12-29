@@ -54,7 +54,7 @@ abstract class XWing
                 'Seed must be ' . self::SEED_SIZE . ' bytes'
             );
         }
-        [$key, , $pkX] = self::expandDecapsulationKey($seed);
+        [$key, , $pkX] = self::expandDecapsulationKey($seed, retainMatrix: false);
         return [
             new DecapsulationKey($seed),
             new EncapsulationKey($key['encapsulationKeyBytes'] . $pkX),
@@ -96,7 +96,7 @@ abstract class XWing
         $ssX = sodium_crypto_scalarmult($ekX, $pkX);
 
         $m = substr($eSeed, 0, 32);
-        $ekParsed = Operations::parseEncapsulationKey(self::MLKEM768_K, $pkM);
+        $ekParsed = Operations::parseEncapsulationKey(self::MLKEM768_K, $pkM, expandMatrix: false);
         $kemResult = Operations::kemEncaps(
             self::MLKEM768_K,
             self::MLKEM768_ETA1,
@@ -164,8 +164,10 @@ abstract class XWing
      * @throws MLKemInternalException
      * @throws SodiumException
      */
-    private static function expandDecapsulationKey(#[SensitiveParameter] string $seed): array
-    {
+    private static function expandDecapsulationKey(
+        #[SensitiveParameter] string $seed,
+        bool $retainMatrix = true
+    ): array {
         $expanded = Keccak::shake256()
             ->absorb($seed)
             ->squeeze(96);
@@ -179,7 +181,8 @@ abstract class XWing
             self::MLKEM768_K,
             self::MLKEM768_ETA1,
             $d,
-            $z
+            $z,
+            $retainMatrix
         );
         $pkX = sodium_crypto_scalarmult_base($skX);
 

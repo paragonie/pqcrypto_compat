@@ -36,7 +36,8 @@ trait MLKemTrait
             self::K,
             self::ETA1,
             $d,
-            $z
+            $z,
+            retainMatrix: false
         );
         return [
             'encapsulationKey' => $key['encapsulationKeyBytes'],
@@ -80,7 +81,8 @@ trait MLKemTrait
         }
         $ek = Operations::parseEncapsulationKey(
             self::K,
-            $encapsulationKey
+            $encapsulationKey,
+            expandMatrix: false
         );
         return Operations::kemEncaps(
             self::K,

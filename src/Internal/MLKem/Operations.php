@@ -1220,8 +1220,11 @@ final class Operations extends Util
     /**
      * @throws MLKemInternalException
      */
-    public static function parseEncapsulationKey(int $k, string $ekBytes): array
-    {
+    public static function parseEncapsulationKey(
+        int $k,
+        string $ekBytes,
+        bool $expandMatrix = true
+    ): array {
         $expectedLen = $k * 384 + 32;
         if (strlen($ekBytes) !== $expectedLen) {
             throw new MLKemInternalException(
@@ -1241,9 +1244,11 @@ final class Operations extends Util
         $rho = substr($ekBytes, $offset, 32);
 
         $a = [];
-        for ($i = 0; $i < $k; $i++) {
-            for ($j = 0; $j < $k; $j++) {
-                $a[$i * $k + $j] = self::sampleNTT($rho, $j, $i);
+        if ($expandMatrix) {
+            for ($i = 0; $i < $k; $i++) {
+                for ($j = 0; $j < $k; $j++) {
+                    $a[$i * $k + $j] = self::sampleNTT($rho, $j, $i);
+                }
             }
         }
 
@@ -1262,7 +1267,8 @@ final class Operations extends Util
         int $k,
         int $eta1,
         string $d,
-        string $z
+        string $z,
+        bool $retainMatrix = true
     ): array {
         $g = hash(
             'sha3-512',
@@ -1272,13 +1278,6 @@ final class Operations extends Util
         $rho = substr($g, 0, 32);
         $sigma = substr($g, 32, 32);
 
-        $a = [];
-        for ($i = 0; $i < $k; $i++) {
-            for ($j = 0; $j < $k; $j++) {
-                $a[$i * $k + $j] = self::sampleNTT($rho, $j, $i);
-            }
-        }
-
         $N = 0;
         $s = [];
         for ($i = 0; $i < $k; $i++) {
@@ -1286,15 +1285,19 @@ final class Operations extends Util
             $N++;
         }
 
+        // Only decapsulation needs to keep the matrix for re-encryption.
+        $a = [];
         $t = [];
         for ($i = 0; $i < $k; $i++) {
             $t[$i] = self::ntt(self::samplePolyCBD($sigma, $N, $eta1));
             $N++;
             for ($j = 0; $j < $k; $j++) {
-                $t[$i] = self::polyAdd(
-                    $t[$i],
-                    self::nttMul($a[$i * $k + $j], $s[$j])
-                );
+                $entry = self::sampleNTT($rho, $j, $i);
+                if ($retainMatrix) {
+                    $a[$i * $k + $j] = $entry;
+                }
+                $t[$i] = self::polyAdd($t[$i], self::nttMul($entry, $s[$j]));
+                unset($entry);
             }
         }
 
@@ -1339,11 +1342,15 @@ final class Operations extends Util
 
         $c = '';
         for ($i = 0; $i < $k; $i++) {
-            $u = self::nttMul($ek['a'][$i], $r[0]);
+            // Encapsulation can sample each transposed entry just before multiplication.
+            $u = self::nttMul($ek['a'][$i] ?? self::sampleNTT($ek['rho'], $i, 0), $r[0]);
             for ($j = 1; $j < $k; $j++) {
                 $u = self::polyAdd(
                     $u,
-                    self::nttMul($ek['a'][$j * $k + $i], $r[$j])
+                    self::nttMul(
+                        $ek['a'][$j * $k + $i] ?? self::sampleNTT($ek['rho'], $i, $j),
+                        $r[$j]
+                    )
                 );
             }
             $u = self::inverseNTT($u);

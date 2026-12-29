@@ -2,12 +2,23 @@
 declare(strict_types=1);
 namespace ParagonIE\PQCrypto\Internal;
 
+use SodiumCryptoXofShake128State;
+use SodiumCryptoXofShake256State;
 use ParagonIE\PQCrypto\Attributes\Internal;
 use ParagonIE\PQCrypto\Util;
+use SodiumException;
 use function array_slice;
 use function array_values;
+use function extension_loaded;
+use function function_exists;
 use function min;
 use function pack;
+use function sodium_crypto_xof_shake128_init;
+use function sodium_crypto_xof_shake256_init;
+use function sodium_crypto_xof_shake128_squeeze;
+use function sodium_crypto_xof_shake256_squeeze;
+use function sodium_crypto_xof_shake128_update;
+use function sodium_crypto_xof_shake256_update;
 use function str_pad;
 use function str_repeat;
 use function strlen;
@@ -39,6 +50,10 @@ final class Keccak extends Util
     /** @var int[] */
     private array $state;
 
+    private readonly bool $useSodium;
+
+    /** @var SodiumCryptoXofShake128State|SodiumCryptoXofShake256State|null $native */
+    private ?object $native = null;
     private string $buffer = '';
     private int $rate;
     private bool $squeezing = false;
@@ -48,6 +63,14 @@ final class Keccak extends Util
     private function __construct(int $rate)
     {
         $this->rate = $rate;
+        static $available = [];
+        $this->useSodium = $available[$rate] ??= self::supportsSodium($rate);
+        if ($this->useSodium) {
+            $this->native = $rate === self::SHAKE256_RATE
+                ? sodium_crypto_xof_shake256_init()
+                : sodium_crypto_xof_shake128_init();
+            return;
+        }
         $this->state = [
             0, 0, 0, 0, 0,
             0, 0, 0, 0, 0,
@@ -55,6 +78,32 @@ final class Keccak extends Util
             0, 0, 0, 0, 0,
             0, 0, 0, 0, 0,
         ];
+    }
+
+    private static function supportsSodium(int $rate): bool
+    {
+        static $loaded;
+        $loaded ??= extension_loaded('sodium');
+        if (!$loaded) {
+            return false;
+        }
+
+        // Older builds may lack SHAKE, and sodium_compat can define the same names.
+        $prefix = $rate === self::SHAKE256_RATE ? 'sodium_crypto_xof_shake256_' : 'sodium_crypto_xof_shake128_';
+        foreach (['init', 'update', 'squeeze'] as $suffix) {
+            $name = $prefix . $suffix;
+            if (!function_exists($name) || (new \ReflectionFunction($name))->getExtensionName() !== 'sodium') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public function __clone(): void
+    {
+        if ($this->useSodium) {
+            $this->native = clone $this->native;
+        }
     }
 
     /**
@@ -91,6 +140,14 @@ final class Keccak extends Util
 
     public function absorb(#[\SensitiveParameter] string $data): self
     {
+        if ($this->useSodium) {
+            if ($this->rate === self::SHAKE256_RATE) {
+                sodium_crypto_xof_shake256_update($this->native, $data);
+            } else {
+                sodium_crypto_xof_shake128_update($this->native, $data);
+            }
+            return $this;
+        }
         $length = strlen($data);
         $offset = 0;
         if ($this->buffer !== '') {
@@ -112,8 +169,19 @@ final class Keccak extends Util
         return $this;
     }
 
+    /**
+     * @throws SodiumException
+     */
     public function squeeze(int $length): string
     {
+        if ($this->useSodium) {
+            if ($length <= 0) {
+                return '';
+            }
+            return $this->rate === self::SHAKE256_RATE
+                ? sodium_crypto_xof_shake256_squeeze($this->native, $length)
+                : sodium_crypto_xof_shake128_squeeze($this->native, $length);
+        }
         if (!$this->squeezing) {
             $this->finalize();
         }
