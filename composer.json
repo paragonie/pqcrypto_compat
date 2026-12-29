@@ -43,6 +43,6 @@
   "suggest": {
     "ext-pqcrypto": "Better performance, higher assurance",
     "ext-openssl": "Faster SLH-DSA when openssl_digest supports 32-byte SHAKE256 output",
-    "ext-sodium": "Faster X-Wing KEM and, with native SHAKE256 support, faster SLH-DSA"
+    "ext-sodium": "Faster X-Wing KEM and, with native SHAKE support, faster ML-KEM, ML-DSA and SLH-DSA"
   }
 }

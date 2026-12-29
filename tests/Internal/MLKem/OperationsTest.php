@@ -16,6 +16,34 @@ use PHPUnit\Framework\TestCase;
 #[CoversClass(Operations::class)]
 final class OperationsTest extends TestCase
 {
+    /**
+     * @throws Exception
+     */
+    #[TestWith([2, 3, 10, 4])]
+    #[TestWith([3, 2, 10, 4])]
+    #[TestWith([4, 2, 11, 5])]
+    public function testMatrixOnDemandMatchesExpandedMatrix(int $k, int $eta1, int $du, int $dv): void
+    {
+        $d = str_repeat("\x01", 32);
+        $z = str_repeat("\x02", 32);
+        $m = str_repeat("\x03", 32);
+        $full = Operations::kemKeyGen($k, $eta1, $d, $z);
+        $compact = Operations::kemKeyGen($k, $eta1, $d, $z, retainMatrix: false);
+        $this->assertCount($k * $k, $full['a']);
+        $this->assertSame([], $compact['a']);
+        $this->assertSame($full['encapsulationKeyBytes'], $compact['encapsulationKeyBytes']);
+
+        $ek = $full['encapsulationKeyBytes'];
+        $expanded = Operations::parseEncapsulationKey($k, $ek);
+        $onDemand = Operations::parseEncapsulationKey($k, $ek, expandMatrix: false);
+        $this->assertCount($k * $k, $expanded['a']);
+        $this->assertSame([], $onDemand['a']);
+        $this->assertSame(
+            Operations::kemEncaps($k, $eta1, $du, $dv, $expanded, $m),
+            Operations::kemEncaps($k, $eta1, $du, $dv, $onDemand, $m)
+        );
+    }
+
     public function testSampleNTTRefillsAfterThreeBlocks(): void
     {
         // The first 504 SHAKE128 bytes yield only 254 accepted coefficients.

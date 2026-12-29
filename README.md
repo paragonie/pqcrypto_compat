@@ -28,6 +28,9 @@ The recommended way to use this polyfill library is the Compat class.
 > [!TIP]
 > If you aren't already using opcache and JIT, we **highly** recommend enabling those PHP features
 > when using pqcrypto_compat without ext-pqcrypto. It makes a huge difference.
+>
+> ML-KEM, X-Wing and ML-DSA automatically use sodium's streaming SHAKE128 and SHAKE256 functions when available.
+> Each SHAKE variant falls back to PHP if any of its streaming functions are missing. This can be **very slow**.
 
 ### X-Wing Example
 
