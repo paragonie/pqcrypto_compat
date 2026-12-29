@@ -3,6 +3,7 @@ declare(strict_types=1);
 namespace ParagonIE\PQCrypto\Tests\Internal\MLDSA;
 
 use ParagonIE\PQCrypto\Exception\MLDSAInternalException;
+use ParagonIE\PQCrypto\Internal\Keccak;
 use ParagonIE\PQCrypto\Internal\MLDSA\{
     Field,
     Ntt,
@@ -303,6 +304,21 @@ class FieldTest extends TestCase
         $this->assertSame(1, Field::infinityNorm(Field::Q - 1));
         $this->assertSame(100, Field::infinityNorm(100));
         $this->assertSame(100, Field::infinityNorm(Field::Q - 100));
+    }
+
+    public function testRejNttPolySkipsRejectedCandidate(): void
+    {
+        $seed = str_repeat("\x00", 34);
+        $xof = Keccak::shake128()->absorb($seed);
+        $expected = [];
+        for ($i = 0; $i < 257; ++$i) {
+            $value = Operations::fromThreeBytes(...unpack('C*', $xof->squeeze(3)));
+            if ($value !== null) {
+                $expected[] = $value;
+            }
+        }
+        $this->assertCount(256, $expected);
+        $this->assertSame($expected, Operations::rejNttPoly($seed)->toArray());
     }
 
     public function testNttRoundTrip(): void

@@ -457,30 +457,32 @@ final class Operations
     /**
      * FIPS 204, Algorithm 30
      *
-     * Algorithm 14 decoding is inlined; Util::ord() remains the unpack-based byte helper
+     * Decode the bytes for Algorithm 14 in batches.
      */
     public static function rejNttPoly(string $seed): Ntt
     {
         $ctx = Keccak::shake128();
         $ctx->absorb($seed);
-        $buf = $ctx->squeeze(840);
+        // Each SHAKE128 block holds exactly 56 triples. unpack() starts at index 1.
+        $buf = unpack('C*', $ctx->squeeze(840));
         $bufLen = 840;
-        $bufIdx = 0;
-        $a_hat = Ntt::zero();
+        $bufIdx = 1;
+        $a_hat = [];
         for ($j = 0; $j < 256; ++$j) {
             do {
-                if ($bufIdx + 3 > $bufLen) {
-                    $buf .= $ctx->squeeze(168);
-                    $bufLen += 168;
+                if ($bufIdx > $bufLen) {
+                    $buf = unpack('C*', $ctx->squeeze(168));
+                    $bufLen = 168;
+                    $bufIdx = 1;
                 }
-                $tmp = Util::ord($buf[$bufIdx])
-                    | (Util::ord($buf[$bufIdx + 1]) << 8)
-                    | ((Util::ord($buf[$bufIdx + 2]) & 0x7f) << 16);
+                $tmp = $buf[$bufIdx]
+                    | ($buf[$bufIdx + 1] << 8)
+                    | (($buf[$bufIdx + 2] & 0x7f) << 16);
                 $bufIdx += 3;
             } while ($tmp >= Field::Q);
             $a_hat[$j] = $tmp;
         }
-        return $a_hat;
+        return new Ntt(...$a_hat);
     }
 
     /**

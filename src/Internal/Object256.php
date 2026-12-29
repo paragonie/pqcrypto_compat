@@ -79,6 +79,51 @@ class Object256
      */
     public function toArray(): array
     {
-        return array_values(get_object_vars($this));
+        // Reading the coefficients directly avoids materializing a per-object property table.
+        return [
+            $this->c0, $this->c1, $this->c2, $this->c3, $this->c4, $this->c5,
+            $this->c6, $this->c7, $this->c8, $this->c9, $this->c10, $this->c11,
+            $this->c12, $this->c13, $this->c14, $this->c15, $this->c16, $this->c17,
+            $this->c18, $this->c19, $this->c20, $this->c21, $this->c22, $this->c23,
+            $this->c24, $this->c25, $this->c26, $this->c27, $this->c28, $this->c29,
+            $this->c30, $this->c31, $this->c32, $this->c33, $this->c34, $this->c35,
+            $this->c36, $this->c37, $this->c38, $this->c39, $this->c40, $this->c41,
+            $this->c42, $this->c43, $this->c44, $this->c45, $this->c46, $this->c47,
+            $this->c48, $this->c49, $this->c50, $this->c51, $this->c52, $this->c53,
+            $this->c54, $this->c55, $this->c56, $this->c57, $this->c58, $this->c59,
+            $this->c60, $this->c61, $this->c62, $this->c63, $this->c64, $this->c65,
+            $this->c66, $this->c67, $this->c68, $this->c69, $this->c70, $this->c71,
+            $this->c72, $this->c73, $this->c74, $this->c75, $this->c76, $this->c77,
+            $this->c78, $this->c79, $this->c80, $this->c81, $this->c82, $this->c83,
+            $this->c84, $this->c85, $this->c86, $this->c87, $this->c88, $this->c89,
+            $this->c90, $this->c91, $this->c92, $this->c93, $this->c94, $this->c95,
+            $this->c96, $this->c97, $this->c98, $this->c99, $this->c100, $this->c101,
+            $this->c102, $this->c103, $this->c104, $this->c105, $this->c106, $this->c107,
+            $this->c108, $this->c109, $this->c110, $this->c111, $this->c112, $this->c113,
+            $this->c114, $this->c115, $this->c116, $this->c117, $this->c118, $this->c119,
+            $this->c120, $this->c121, $this->c122, $this->c123, $this->c124, $this->c125,
+            $this->c126, $this->c127, $this->c128, $this->c129, $this->c130, $this->c131,
+            $this->c132, $this->c133, $this->c134, $this->c135, $this->c136, $this->c137,
+            $this->c138, $this->c139, $this->c140, $this->c141, $this->c142, $this->c143,
+            $this->c144, $this->c145, $this->c146, $this->c147, $this->c148, $this->c149,
+            $this->c150, $this->c151, $this->c152, $this->c153, $this->c154, $this->c155,
+            $this->c156, $this->c157, $this->c158, $this->c159, $this->c160, $this->c161,
+            $this->c162, $this->c163, $this->c164, $this->c165, $this->c166, $this->c167,
+            $this->c168, $this->c169, $this->c170, $this->c171, $this->c172, $this->c173,
+            $this->c174, $this->c175, $this->c176, $this->c177, $this->c178, $this->c179,
+            $this->c180, $this->c181, $this->c182, $this->c183, $this->c184, $this->c185,
+            $this->c186, $this->c187, $this->c188, $this->c189, $this->c190, $this->c191,
+            $this->c192, $this->c193, $this->c194, $this->c195, $this->c196, $this->c197,
+            $this->c198, $this->c199, $this->c200, $this->c201, $this->c202, $this->c203,
+            $this->c204, $this->c205, $this->c206, $this->c207, $this->c208, $this->c209,
+            $this->c210, $this->c211, $this->c212, $this->c213, $this->c214, $this->c215,
+            $this->c216, $this->c217, $this->c218, $this->c219, $this->c220, $this->c221,
+            $this->c222, $this->c223, $this->c224, $this->c225, $this->c226, $this->c227,
+            $this->c228, $this->c229, $this->c230, $this->c231, $this->c232, $this->c233,
+            $this->c234, $this->c235, $this->c236, $this->c237, $this->c238, $this->c239,
+            $this->c240, $this->c241, $this->c242, $this->c243, $this->c244, $this->c245,
+            $this->c246, $this->c247, $this->c248, $this->c249, $this->c250, $this->c251,
+            $this->c252, $this->c253, $this->c254, $this->c255,
+        ];
     }
 }
